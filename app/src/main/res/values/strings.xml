@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OLO</string>
+    <string name="app_subtitle">by QuX Labs</string>
+    <string name="cast_channel_name">OLO Live Cast</string>
+    <string name="cast_channel_description">Keeps the ESP-12 OLED stream alive with the screen off.</string>
+    <string name="cast_notification_title">OLO live cast</string>
+    <string name="cast_notification_text">Streaming 128×64 frames over Direct Link</string>
+    <string name="cast_notification_demo">Simulated ESP-12 cast is active</string>
+    <string name="cast_stop">Stop cast</string>
+</resources>

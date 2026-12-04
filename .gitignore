@@ -1,0 +1,42 @@
+# ---------------------------------------------------------------------------
+# OLO by QuX Labs — repository hygiene
+# ---------------------------------------------------------------------------
+
+# Android / Gradle build output
+build/
+.gradle/
+.kotlin/
+local.properties
+captures/
+*.apk
+*.aab
+
+# Signing material (NEVER commit)
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+
+# PlatformIO build output
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# IDE / OS noise
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# ---------------------------------------------------------------------------
+# Internal collaboration & QA dumps (never published)
+# ---------------------------------------------------------------------------
+collab/
+AGENTS.md
+
+# Temporary QA screenshots / captures
+*.tmp.png
+screenshot_*.png
+tmp_*.png

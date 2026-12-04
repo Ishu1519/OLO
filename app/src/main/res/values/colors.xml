@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="olo_black">#000000</color>
+    <color name="olo_surface">#0D1014</color>
+    <color name="olo_accent">#7CE8FF</color>
+    <color name="olo_icon_background">#050708</color>
+</resources>

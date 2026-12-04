@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 260" width="100%">
+  <defs>
+    <pattern id="pixelGrid" width="8" height="8" patternUnits="userSpaceOnUse">
+      <path d="M 8 0 L 0 0 0 8" fill="none" stroke="#111822" stroke-width="0.8" />
+    </pattern>
+    <filter id="iceGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="4" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <linearGradient id="sweep" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#7CE8FF" stop-opacity="0" />
+      <stop offset="50%" stop-color="#7CE8FF" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#7CE8FF" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <rect width="900" height="260" rx="20" fill="#05070A" stroke="#1D2633" stroke-width="2" />
+  <rect x="16" y="16" width="868" height="228" rx="14" fill="url(#pixelGrid)" />
+
+  <rect x="36" y="34" width="215" height="26" rx="13" fill="#0D131A" stroke="#1F2D3D" />
+  <circle cx="52" cy="47" r="4" fill="#7CE8FF">
+    <animate attributeName="opacity" values="1;0.3;1" dur="2.2s" repeatCount="indefinite" />
+  </circle>
+  <text x="64" y="51" fill="#9FB3C8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" letter-spacing="1">ESP-12 • 128×64 OLED</text>
+
+  <text x="862" y="51" text-anchor="end" fill="#52606D" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">ishu1519.pages.dev</text>
+
+  <g filter="url(#iceGlow)" transform="translate(310, 74)">
+    <rect x="0" y="0" width="76" height="76" rx="18" fill="none" stroke="#8CEEFF" stroke-width="14" />
+    <path d="M 112 0 L 112 69 L 172 69" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" />
+    <rect x="204" y="0" width="76" height="76" rx="18" fill="none" stroke="#8CEEFF" stroke-width="14" />
+  </g>
+
+  <text x="612" y="172" text-anchor="end" fill="#7CE8FF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" letter-spacing="1.5">by QuX Labs</text>
+
+  <rect x="180" y="194" width="540" height="2" fill="#16202C" />
+  <rect x="180" y="194" width="180" height="2" fill="url(#sweep)">
+    <animate attributeName="x" values="180;540;180" dur="3.6s" repeatCount="indefinite" />
+  </rect>
+
+  <text x="450" y="224" text-anchor="middle" fill="#8A96A3" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="13" letter-spacing="0.6">
+    Live Synced Lyrics  •  1-Bit Edge/Dither Studio  •  .h Code Importer  •  150 mAh Ultra-Low-Power Engine
+  </text>
+</svg>
