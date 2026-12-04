@@ -24,6 +24,8 @@ The project is deliberately end-to-end: **phone app → dual-network socket rout
 I²C panel**, with a shared 128×64 framebuffer format (SSD1306 vertical pages, 1,024 bytes per frame)
 that is byte-for-byte identical on both sides.
 
+<p align="center"><img src="assets/app_showcase.png" alt="OLO app — Home, Studio, Live Cast, System and Customizer screens" /></p>
+
 ## Key features
 
 - **Live synced lyrics** — MediaSession tracking for YouTube Music, Spotify, Apple Music and local
