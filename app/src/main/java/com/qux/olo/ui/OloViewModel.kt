@@ -393,7 +393,26 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshConfig() {
         viewModelScope.launch {
             repository.fetchConfig()
-                .onSuccess { _config.value = it.sanitized() }
+                .onSuccess { fetched ->
+                    val clean = fetched.sanitized()
+                    _config.value = clean
+                    _uiState.update {
+                        it.copy(
+                            customizer = it.customizer.copy(
+                                faceMode = clean.faceMode,
+                                clockStyle = clean.clockStyle,
+                                use24Hour = clean.use24h,
+                                showSeconds = clean.showSeconds,
+                                topLeftSlot = clean.topLeftSlot,
+                                topRightSlot = clean.topRightSlot,
+                                bottomSlot = clean.bottomSlot,
+                                showBorder = clean.showBorder,
+                                invertDisplay = clean.invertDisplay,
+                                burnInShift = clean.burnInShift,
+                            ),
+                        )
+                    }
+                }
                 .onFailure { emit("Config read failed: ${it.message ?: "device unreachable"}") }
         }
     }
@@ -519,6 +538,46 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setFaceMode(mode: Int) {
+        touch()
+        _uiState.update { it.copy(customizer = it.customizer.copy(faceMode = mode.coerceIn(0, 3))) }
+    }
+
+    fun setClockStyle(style: Int) {
+        touch()
+        _uiState.update { it.copy(customizer = it.customizer.copy(clockStyle = style.coerceIn(0, 4))) }
+    }
+
+    fun setShowSeconds(enabled: Boolean) {
+        touch()
+        _uiState.update { it.copy(customizer = it.customizer.copy(showSeconds = enabled)) }
+    }
+
+    fun setTopLeftSlot(slot: Int) {
+        touch()
+        _uiState.update { it.copy(customizer = it.customizer.copy(topLeftSlot = slot.coerceIn(0, 5))) }
+    }
+
+    fun setTopRightSlot(slot: Int) {
+        touch()
+        _uiState.update { it.copy(customizer = it.customizer.copy(topRightSlot = slot.coerceIn(0, 5))) }
+    }
+
+    fun setBottomSlot(slot: Int) {
+        touch()
+        _uiState.update { it.copy(customizer = it.customizer.copy(bottomSlot = slot.coerceIn(0, 4))) }
+    }
+
+    fun setShowBorder(enabled: Boolean) {
+        touch()
+        _uiState.update { it.copy(customizer = it.customizer.copy(showBorder = enabled)) }
+    }
+
+    fun setInvertDisplay(enabled: Boolean) {
+        touch()
+        _uiState.update { it.copy(customizer = it.customizer.copy(invertDisplay = enabled)) }
+    }
+
     fun toggleWidget(widget: FaceWidget, enabled: Boolean) {
         touch()
         _uiState.update { state ->
@@ -605,11 +664,45 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
             tintId = state.tint.ordinal,
             contrast = state.contrast,
             weatherIcon = state.weatherIcon,
+            faceMode = c.faceMode,
+            clockStyle = c.clockStyle,
+            showSeconds = c.showSeconds,
+            topLeftSlot = c.topLeftSlot,
+            topRightSlot = c.topRightSlot,
+            bottomSlot = c.bottomSlot,
+            showBorder = c.showBorder,
+            invertDisplay = c.invertDisplay,
         )
         viewModelScope.launch {
             repository.pushLayout(LayoutBinary.encode(spec)).fold(
-                onSuccess = { emit("16-byte /layout.bin applied to the OLED") },
+                onSuccess = { emit("Main face layout applied to OLO") },
                 onFailure = { emit("Layout push failed: ${it.message ?: "device unreachable"}") },
+            )
+        }
+    }
+
+    /** One-tap sync: pushes /layout (32-byte v2) + /config face fields to OLO. */
+    fun syncMainFace() {
+        touch()
+        val c = _uiState.value.customizer
+        val cfg = _config.value.copy(
+            faceMode = c.faceMode,
+            clockStyle = c.clockStyle,
+            use24h = c.use24Hour,
+            showSeconds = c.showSeconds,
+            topLeftSlot = c.topLeftSlot,
+            topRightSlot = c.topRightSlot,
+            bottomSlot = c.bottomSlot,
+            showBorder = c.showBorder,
+            invertDisplay = c.invertDisplay,
+            burnInShift = c.burnInShift,
+        ).sanitized()
+        _config.value = cfg
+        pushLayout()
+        viewModelScope.launch {
+            repository.pushConfig(cfg).fold(
+                onSuccess = { emit("Main face synced to OLO") },
+                onFailure = { emit("Main face sync failed: ${it.message ?: "device unreachable"}") },
             )
         }
     }

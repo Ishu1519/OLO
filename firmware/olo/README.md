@@ -47,7 +47,7 @@ Serial monitor: **115200 baud**.
 ## Power model
 
 Every power-on raises the SoftAP for `bootWifiSec` seconds (5–60, default 10)
-and shows a small top-bar `WiFi 10s..1s` countdown.
+A 1.5 s `OLO` splash plays on cold boot; the window runs quietly underneath it with only a tiny 4×4 corner dot (no countdown text).
 
 | Event | Result |
 |-------|--------|
@@ -121,7 +121,7 @@ OLO → phone, **7 bytes**: `[0x03, event, clicks, holdLo, holdHi, shakeLevel, m
 | `/status` | GET | — | `freeBytes,totalBytes,activeFace,files,firmware,ip` |
 | `/sync` | POST | form `epoch,tz,temp,icon,steps,batt,chg` | `{"ok":true}` |
 | `/upload?name=` | POST | raw `.anim` stream | `{"ok":true,"name","frames","fps"}` |
-| `/layout` | POST | raw 16-byte `layout.bin` (`QX`, v1) | `{"ok":true}` |
+| `/layout` | POST | raw 32-byte `layout.bin` v2 (`QX`; 16-byte v1 accepted + migrated) | `{"ok":true}` |
 | `/config` | GET/POST | JSON `OloConfig` or raw struct | `OloConfig` JSON |
 | `/scores` | GET | — | 5 game high scores |
 | `/launch_game?id=` | POST | `0..4` | `{"ok":true,"game","name"}` |
@@ -136,7 +136,7 @@ OLO → phone, **7 bytes**: `[0x03, event, clicks, holdLo, holdHi, shakeLevel, m
 |------|---------|
 | `/anim/<name>.anim` | Uploaded animations |
 | `/anim/~upload.tmp` | Staging file during upload |
-| `/layout.bin` | 16-byte face layout |
+| `/layout.bin` | 32-byte v2 main-face layout (faceMode, clockStyle, slots, border/invert/burn-in) |
 | `/config.bin` | Persistent `OloConfig` (button, shake, mic, window) |
 | `/scores.bin` | 5 game high scores |
 | `/state.bin` | Last sync + face |

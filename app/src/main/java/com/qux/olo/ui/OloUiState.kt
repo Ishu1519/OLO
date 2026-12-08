@@ -66,6 +66,19 @@ data class CustomizerState(
     val use24Hour: Boolean = true,
     val fontStyle: PixelFontSize = PixelFontSize.CRISP,
     val burnInShift: Boolean = false,
+    // Main-face customization (Home customizer; synced via /layout + /config).
+    /** 0 = Custom Watch, 1 = Emo Robot, 2 = Saved Animation, 3 = Clean Minimal Clock. */
+    val faceMode: Int = 0,
+    /** 0 = Big Digital, 1 = Center Minimal, 2 = Split Time+Date, 3 = Analog Dial, 4 = Hidden. */
+    val clockStyle: Int = 0,
+    val showSeconds: Boolean = false,
+    /** 0 = Off, 1 = Date, 2 = Battery %, 3 = Steps, 4 = Weather, 5 = Day. */
+    val topLeftSlot: Int = 1,
+    val topRightSlot: Int = 2,
+    /** 0 = Off, 1 = Date, 2 = Steps + Weather, 3 = Battery Bar, 4 = Audio Visualizer. */
+    val bottomSlot: Int = 2,
+    val showBorder: Boolean = false,
+    val invertDisplay: Boolean = false,
     val timerMinutes: Int = 25,
     val timerRemainingSec: Int = 25 * 60,
     val timerRunning: Boolean = false,

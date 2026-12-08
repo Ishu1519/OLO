@@ -50,6 +50,16 @@ class OloConfigTest {
             shakeEnabled = true,
             shakeSensitivity = 2,
             shakeAction = 3,
+            faceMode = 3,
+            clockStyle = 3,
+            use24h = false,
+            showSeconds = true,
+            topLeftSlot = 5,
+            topRightSlot = 0,
+            bottomSlot = 4,
+            showBorder = true,
+            invertDisplay = true,
+            burnInShift = true,
         )
         val parsed = OloConfig.fromJson(original.toJson())
         assertEquals(original, parsed)

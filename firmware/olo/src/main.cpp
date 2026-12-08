@@ -18,7 +18,7 @@
  *   GET  /hello  {"device":"OLO-QUX","proto":2,"fw":"2.0.0"} for app auto-detection
  *   POST /sync   application/x-www-form-urlencoded epoch,tz,temp,icon,steps,batt,chg
  *   POST /upload?name=...  raw .anim (QX header + frames), streamed to LittleFS
- *   POST /layout raw 16-byte layout.bin ("QX", version 1)
+ *   POST /layout raw 32-byte layout.bin v2 ("QX", 16-byte v1 accepted)
  *   GET  /status JSON {freeBytes,totalBytes,activeFace,files,firmware,ip}
  *   GET  /config JSON OloConfig        POST /config JSON or raw OloConfig struct
  *   GET  /scores JSON game high scores POST /launch_game?id=N
@@ -27,7 +27,7 @@
  *
  * Power model (auto-off saver)
  *   Every power-on raises SoftAP "OLO" for bootWifiSec seconds (5..60, default 10)
- *   with a small top-bar "WiFi Ns" countdown.
+ *   with only a tiny 4x4 px corner dot while the window is open.
  *     station joins -> stay ON until every station is gone for 15 continuous seconds
  *     0 stations    -> WiFi.softAPdisconnect(true); WiFi.mode(WIFI_OFF);
  *                      WiFi.forceSleepBegin(); delay(1); -> offline mode + 1-min Light Sleep
@@ -202,6 +202,8 @@ uint32_t flashlightUntilMs = 0;
 // ---- forward declarations (definitions later in this file) ----
 static void drawIdle();
 static void drawEmoFace();
+static void applyConfiguredFace();
+static bool saveLayoutCurrent();
 static void cycleSavedAnimations();
 static void openWifiWindow();
 static void closeWifiRadio();
@@ -411,8 +413,48 @@ uint32_t animNextMs = 0;
 
 String activeFace = "dashboard";
 
-// layout.bin state
-uint8_t layoutBytes[16];
+// layout.bin state (v2, 32 bytes; v1 16-byte files are migrated on load)
+// [0..1] "QX", [2] version, [3] flags2, [4] font, [5] timer min, [6] tint,
+// [7] contrast, [8] weather icon, [9] faceMode, [10] clockStyle,
+// [11] topLeftSlot, [12] topRightSlot, [13] bottomSlot, [16] v1 flags mirror.
+enum FaceMode : uint8_t { FACE_CUSTOM = 0, FACE_EMO = 1, FACE_SAVED_ANIM = 2, FACE_MINIMAL = 3 };
+enum ClockStyle : uint8_t {
+  CLOCK_BIG = 0,
+  CLOCK_CENTER = 1,
+  CLOCK_SPLIT = 2,
+  CLOCK_ANALOG = 3,
+  CLOCK_HIDDEN = 4
+};
+enum TopSlot : uint8_t { SLOT_OFF = 0, SLOT_DATE = 1, SLOT_BATTERY = 2, SLOT_STEPS = 3, SLOT_WEATHER = 4, SLOT_DAY = 5 };
+enum BottomSlot : uint8_t {
+  BSLOT_OFF = 0,
+  BSLOT_DATE = 1,
+  BSLOT_STEPS_WEATHER = 2,
+  BSLOT_BATTERY_BAR = 3,
+  BSLOT_VISUALIZER = 4
+};
+
+struct FaceLayout {
+  uint8_t faceMode = FACE_CUSTOM;
+  uint8_t clockStyle = CLOCK_BIG;
+  uint8_t topLeft = SLOT_DATE;
+  uint8_t topRight = SLOT_BATTERY;
+  uint8_t bottom = BSLOT_STEPS_WEATHER;
+  bool use24h = true;
+  bool showSeconds = false;
+  bool showBorder = false;
+  bool invertDisplay = false;
+  bool burnInShift = false;
+  uint8_t fontId = 0;
+  uint8_t timerMinutes = 25;
+  uint8_t tintId = 0;
+  uint8_t contrast = 0xCF;
+  uint8_t weatherIcon = 0;
+  uint8_t legacyFlags = 0x4F;  // v1 show* mirror (TIME|WEATHER|STEPS|BATTERY|24H)
+};
+
+static FaceLayout faceCfg;
+uint8_t layoutBytes[32];
 bool layoutValid = false;
 uint8_t layoutContrast = 0xCF;
 
@@ -990,20 +1032,20 @@ static void drawBattery(int8_t pct, bool charging) {
 }
 
 // ---------------------------------------------------------------------------
-// Premium 2.8-second product boot animation @ 30 FPS (procedural, minimal flash)
-// ---------------------------------------------------------------------------
-//   0.00-0.55s : crisp center pixel ignites and eases out horizontally into a glowing baseline divider
-//   0.55-1.35s : OLO wordmark smoothly reveals (left-to-right wipe)
-//   1.35-2.00s : "by QuX Labs" appears bottom-right
-//   2.00-2.80s : clean hold with a subtle accent pulse before the dashboard
+// Phone-style 1.5-second boot splash @ 30 FPS (procedural, minimal flash)
+// The OLO logo appears ONLY here, like a phone boot logo. It then hands over
+// to the user's configured main face; nothing branded stays on screen.
+//   0.00-0.45s : crisp center pixel ignites and eases out into a divider
+//   0.45-1.05s : OLO wordmark reveals (left-to-right wipe)
+//   1.05-1.50s : clean hold with a subtle divider pulse
 // ---------------------------------------------------------------------------
 
 static float easeOut(float t) { if (t < 0) t = 0; if (t > 1) t = 1; return 1.0f - (1.0f - t) * (1.0f - t); }
 static float clamp01(float t) { if (t < 0) t = 0; if (t > 1) t = 1; return t; }
 
-static void runBootAnimation() {
+static void runBootSplash() {
   if (!displayOk) return;
-  const int totalFrames = (int)(2.8f * 30.0f);  // ~84 frames at 30 FPS
+  const int totalFrames = (int)(1.5f * 30.0f);  // 45 frames at 30 FPS = 1.5 s
   const uint16_t frameDelayMs = 1000 / 30;
   uint8_t *buf = display.getBuffer();
 
@@ -1012,7 +1054,7 @@ static void runBootAnimation() {
     memset(buf, 0, 1024);
 
     // ---- Phase 1 (0.00-0.55s): center pixel ignites -> horizontal baseline divider ----
-    float p1 = clamp01(t / 0.196f);  // 0.55/2.8
+    float p1 = clamp01(t / 0.30f);  // 0.45/1.5
     int cx = 64;
     int cy = 32;
     int dividerY = 44;
@@ -1029,8 +1071,8 @@ static void runBootAnimation() {
     display.drawPixel(cx, cy, SSD1306_WHITE);
     if (p1 > 0.3f) display.drawPixel(cx, dividerY, SSD1306_WHITE);
 
-    // ---- Phase 2 (0.55-1.35s): OLO wordmark smoothly reveals ----
-    float p2 = clamp01((t - 0.196f) / (0.285f));  // (0.55..1.35)/2.8
+    // ---- Phase 2 (0.45-1.05s): OLO wordmark smoothly reveals ----
+    float p2 = clamp01((t - 0.30f) / 0.40f);  // (0.45..1.05)/1.5
     if (p2 > 0.0f) {
       display.setTextSize(4);
       display.setTextColor(SSD1306_WHITE);
@@ -1051,144 +1093,300 @@ static void runBootAnimation() {
       }
     }
 
-    // ---- Phase 3 (1.35-2.00s): by QuX Labs bottom-right ----
-    float p3 = clamp01((t - 0.482f) / (0.231f));  // (1.35..2.0)/2.8
+    // ---- Phase 3 (1.05-1.50s): hold the settled OLO logo, divider breathing ----
+    float p3 = clamp01((t - 0.70f) / 0.30f);  // (1.05..1.50)/1.5
     if (p3 > 0.0f) {
-      display.setTextSize(1);
-      display.setTextColor(SSD1306_WHITE);
-      const char *credit = "by QuX Labs";
-      int16_t bx, by; uint16_t bw, bh;
-      display.getTextBounds(credit, 0, 0, &bx, &by, &bw, &bh);
-      int creditX = 127 - (int16_t)bw - bx;
-      int creditY = 63 - (int16_t)bh - by;
-      // fade-in via scanline reveal from bottom-right
-      int revealY = creditY + (int16_t)bh - (int)(easeOut(p3) * (int16_t)bh);
-      display.setCursor(creditX, creditY);
-      display.print(credit);
-      if (revealY > creditY) display.fillRect(creditX, creditY, bw + 2, revealY - creditY, SSD1306_BLACK);
+      // gentle pulse: a second divider line blinks every ~200 ms during the hold
+      if ((f % 12) < 6) display.drawFastHLine(left, dividerY + 1, right - left + 1, SSD1306_WHITE);
     }
 
-    // ---- Phase 4 (2.00-2.80s): hold + subtle accent pulse ----
-    float p4 = clamp01((t - 0.714f) / (0.286f));  // 2.0/2.8..1
-    if (p4 > 0.0f && dividerY < 64) {
-      // gentle pulse on the divider
-      int pulse = (f % 12) < 6 ? 1 : 0;
-      if (pulse) display.drawFastHLine(left, dividerY, right - left + 1, SSD1306_WHITE);
-    }
+    // (the hold pulse lives in Phase 3 above; no further branding on screen)
 
     display.display();
     delay(frameDelayMs);
     yield();
   }
 
-  // Settle on a clean OLO + by QuX Labs hold for the last frame.
+  // Settle on the clean OLO logo for the final frame, then hand over to the main face.
   display.clearDisplay();
   centerText("OLO", 4, 10);
-  display.setTextSize(1);
-  int16_t bx, by; uint16_t bw, bh;
-  display.getTextBounds("by QuX Labs", 0, 0, &bx, &by, &bw, &bh);
-  display.setCursor(127 - (int16_t)bw - bx, 63 - (int16_t)bh - by);
-  display.print("by QuX Labs");
+  display.drawFastHLine(36, 44, 57, SSD1306_WHITE);
   display.display();
 }
 
-// Kept for compatibility; the product boot animation supersedes it.
+// Kept for compatibility; the 1.5 s boot splash supersedes it.
 static void showSplash() {
-  runBootAnimation();
+  runBootSplash();
 }
 
-// Small top-bar auto-off countdown: "WiFi 10s" .. "WiFi 1s" + a 1px progress rail.
-static void drawWifiCountdown() {
-  if (!wifiWindowActive) return;
-  int32_t leftMs = (int32_t)(wifiWindowEndMs - millis());
-  int secs = leftMs <= 0 ? 0 : (int)((leftMs + 999) / 1000);
-  display.fillRect(72, 0, 56, 12, SSD1306_BLACK);
-  char buf[16];
-  snprintf(buf, sizeof(buf), "WiFi %ds", secs);
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE);
-  int w = (int)strlen(buf) * 6;
-  if (w > 54) w = 54;
-  display.setCursor(127 - w, 2);
-  display.print(buf);
-  uint32_t total = wifiWindowTotalMs ? wifiWindowTotalMs : 1000UL;
-  uint32_t elapsed = total > (uint32_t)leftMs ? total - (uint32_t)leftMs : 0;
-  int bar = (int)((elapsed * 128UL) / total);
-  if (bar > 128) bar = 128;
-  display.fillRect(0, 0, bar, 1, SSD1306_WHITE);
+// Tiny corner antenna: a 4x4 px dot in the bottom-right corner while Wi-Fi
+// is on (including the 10 s boot window). It vanishes the moment the radio
+// turns off, replacing the old "WiFi Ns" countdown text.
+static void drawWifiDot() {
+  if (!wifiEnabled || devOtaMode) return;
+  display.fillRect(124, 60, 4, 4, SSD1306_WHITE);
 }
 
+static uint8_t burnShiftBuf[1024];
+
+// Burn-in protection: every minute the whole main face shifts by 1 px through
+// a 4-step pattern, so static pixels never sit in one place.
+static void applyBurnInShift() {
+  uint32_t step = (syncValid ? (currentEpoch() / 60UL) : (millis() / 60000UL)) % 4UL;
+  int dx = (step == 1 || step == 3) ? 1 : 0;
+  int dy = (step == 2 || step == 3) ? 1 : 0;
+  if (!dx && !dy) return;
+  uint8_t *buf = display.getBuffer();
+  memcpy(burnShiftBuf, buf, 1024);
+  memset(buf, 0, 1024);
+  for (int y = 0; y < 64; y++) {
+    for (int x = 0; x < 128; x++) {
+      int sx = x - dx, sy = y - dy;
+      if (sx < 0 || sy < 0) continue;
+      if (burnShiftBuf[sx + (sy >> 3) * 128] & (1 << (sy & 7))) {
+        buf[x + (y >> 3) * 128] |= (uint8_t)(1 << (y & 7));
+      }
+    }
+  }
+}
+
+// Main face renderer. activeFace "dashboard" draws the fully customizable
+// Custom Watch (faceMode 0, /layout.bin v2); activeFace "minimal" draws the
+// Clean Minimal Clock (faceMode 3). No product branding is drawn here — the
+// OLO logo lives only in the 1.5 s boot splash. Unsynced time shows "--:--"
+// placeholders instead of a brand screen.
 static void drawIdle() {
   if (!displayOk) return;
   lastIdleDraw = millis();
   display.clearDisplay();
   display.setTextColor(SSD1306_WHITE);
 
-  if (!syncValid) {
-    centerText("OLO", 4, 8);
-    centerText("by QuX Labs", 1, 36);
-    centerText("waiting for /sync", 1, 47);
-    display.setCursor(0, 56);
-    display.setTextSize(1);
-    display.print(netLabel());
-    drawWifiCountdown();
-    display.display();
-    return;
-  }
-
   uint32_t local = currentEpoch() + (int32_t)syncTz;
   time_t t = (time_t)local;
   struct tm tmv;
   gmtime_r(&t, &tmv);
 
-  char hm[8];
-  strftime(hm, sizeof(hm), "%H:%M", &tmv);
-  display.setTextSize(2);
-  display.setCursor(0, 0);
-  display.print(hm);
-
-  drawBattery(syncBatt, syncCharging);
-  if (syncBatt >= 0) {
-    display.setTextSize(1);
-    display.setCursor(86, 3);
-    display.print((int)syncBatt);
+  char timeBuf[8], dateBuf[16], dayBuf[12], secBuf[4], ampmBuf[4];
+  if (syncValid) {
+    strftime(timeBuf, sizeof(timeBuf), faceCfg.use24h ? "%H:%M" : "%I:%M", &tmv);
+    strftime(dateBuf, sizeof(dateBuf), "%a %d %b", &tmv);
+    strftime(dayBuf, sizeof(dayBuf), "%A", &tmv);
+    strftime(ampmBuf, sizeof(ampmBuf), "%p", &tmv);
+    snprintf(secBuf, sizeof(secBuf), ":%02d", tmv.tm_sec);
+  } else {
+    strcpy(timeBuf, "--:--");
+    strcpy(dateBuf, "-- ---");
+    strcpy(dayBuf, "---");
+    strcpy(ampmBuf, "");
+    secBuf[0] = 0;
   }
 
-  char dateLine[16];
-  strftime(dateLine, sizeof(dateLine), "%a %d %b", &tmv);
-  display.setTextSize(1);
-  display.setCursor(0, 18);
-  display.print(dateLine);
+  auto textW = [](const char *s, uint8_t size) { return (int)strlen(s) * 6 * size; };
+  char slotBuf[24];
+  auto slotText = [&](uint8_t slot) {
+    switch (slot) {
+      case 1: snprintf(slotBuf, sizeof(slotBuf), "%s", dateBuf); break;
+      case 2:
+        if (syncBatt < 0) snprintf(slotBuf, sizeof(slotBuf), "--%%");
+        else snprintf(slotBuf, sizeof(slotBuf), "%d%%%s", (int)syncBatt, syncCharging ? "+" : "");
+        break;
+      case 3: snprintf(slotBuf, sizeof(slotBuf), "%lu", (unsigned long)syncSteps); break;
+      case 4: {
+        int ta = syncTemp10 < 0 ? -syncTemp10 : syncTemp10;
+        snprintf(slotBuf, sizeof(slotBuf), "%s%d.%dC %s", syncTemp10 < 0 ? "-" : "", ta / 10, ta % 10,
+                 weatherLabel(syncIcon));
+        break;
+      }
+      case 5: snprintf(slotBuf, sizeof(slotBuf), "%s", dayBuf); break;
+      default: slotBuf[0] = 0; break;
+    }
+  };
 
-  display.drawFastHLine(0, 28, 128, SSD1306_WHITE);
+  if (activeFace == "minimal") {
+    // Clean Minimal Clock (faceMode 3): time + date, nothing else.
+    display.setTextSize(3);
+    int w = textW(timeBuf, 3);
+    int x = (128 - w) / 2;
+    if (x < 0) x = 0;
+    display.setCursor(x, 14);
+    display.print(timeBuf);
+    if (faceCfg.showSeconds && secBuf[0]) {
+      display.setTextSize(1);
+      display.setCursor(x + w + 2, 30);
+      display.print(secBuf);
+    }
+    if (!faceCfg.use24h && ampmBuf[0]) {
+      display.setTextSize(1);
+      display.setCursor(x + w + 2, 38);
+      display.print(ampmBuf);
+    }
+    display.setTextSize(1);
+    int dw = textW(dateBuf, 1);
+    display.setCursor((128 - dw) / 2, 46);
+    display.print(dateBuf);
+  } else {
+    // Custom Watch (faceMode 0): top slots, configurable clock, bottom slot.
+    display.setTextSize(1);
+    slotText(faceCfg.topLeft);
+    if (slotBuf[0]) {
+      display.setCursor(2, 1);
+      display.print(slotBuf);
+    }
+    slotText(faceCfg.topRight);
+    if (slotBuf[0]) {
+      display.setCursor(126 - textW(slotBuf, 1), 1);
+      display.print(slotBuf);
+    }
 
-  int tempAbs = syncTemp10 < 0 ? -syncTemp10 : syncTemp10;
-  display.setCursor(0, 31);
-  if (syncTemp10 < 0) display.print('-');
-  display.print(tempAbs / 10);
-  display.print('.');
-  display.print(tempAbs % 10);
-  display.print('C');
-  display.print(' ');
-  display.print(weatherLabel(syncIcon));
+    switch (faceCfg.clockStyle) {
+      case CLOCK_BIG: {
+        display.setTextSize(3);
+        int w = textW(timeBuf, 3);
+        int x = (128 - w) / 2;
+        if (x < 0) x = 0;
+        display.setCursor(x, 14);
+        display.print(timeBuf);
+        if (faceCfg.showSeconds && secBuf[0]) {
+          display.setTextSize(1);
+          display.setCursor(x + w + 2, 30);
+          display.print(secBuf);
+        }
+        if (!faceCfg.use24h && ampmBuf[0]) {
+          display.setTextSize(1);
+          display.setCursor(x + w + 2, 38);
+          display.print(ampmBuf);
+        }
+        break;
+      }
+      case CLOCK_CENTER: {
+        display.setTextSize(2);
+        int w = textW(timeBuf, 2);
+        int x = (128 - w) / 2;
+        if (x < 0) x = 0;
+        display.setCursor(x, 24);
+        display.print(timeBuf);
+        if (faceCfg.showSeconds && secBuf[0]) {
+          display.setTextSize(1);
+          display.setCursor(x + w + 2, 36);
+          display.print(secBuf);
+        }
+        if (!faceCfg.use24h && ampmBuf[0]) {
+          display.setTextSize(1);
+          display.setCursor(x + w + 2, 44);
+          display.print(ampmBuf);
+        }
+        break;
+      }
+      case CLOCK_SPLIT: {
+        display.setTextSize(2);
+        display.setCursor(2, 18);
+        display.print(timeBuf);
+        if (faceCfg.showSeconds && secBuf[0]) {
+          display.setTextSize(1);
+          display.setCursor(4, 36);
+          display.print(secBuf);
+        }
+        if (!faceCfg.use24h && ampmBuf[0]) {
+          display.setTextSize(1);
+          display.setCursor(4, 44);
+          display.print(ampmBuf);
+        }
+        char splitDate[8];
+        if (syncValid) strftime(splitDate, sizeof(splitDate), "%d %b", &tmv);
+        else strcpy(splitDate, "-- ---");
+        display.setTextSize(1);
+        display.setCursor(126 - textW(splitDate, 1), 26);
+        display.print(splitDate);
+        break;
+      }
+      case CLOCK_ANALOG: {
+        const int cx = 34, cy = 32, r = 25;
+        display.drawCircle(cx, cy, r, SSD1306_WHITE);
+        for (int i = 0; i < 12; i++) {
+          float a = (i * 30.0f - 90.0f) * 0.0174533f;
+          int x1 = cx + (int)(cosf(a) * (r - 3));
+          int y1 = cy + (int)(sinf(a) * (r - 3));
+          int x2 = cx + (int)(cosf(a) * (r - 1));
+          int y2 = cy + (int)(sinf(a) * (r - 1));
+          display.drawLine(x1, y1, x2, y2, SSD1306_WHITE);
+        }
+        if (syncValid) {
+          float ha = (((tmv.tm_hour % 12) + tmv.tm_min / 60.0f) * 30.0f - 90.0f) * 0.0174533f;
+          float ma = ((tmv.tm_min + tmv.tm_sec / 60.0f) * 6.0f - 90.0f) * 0.0174533f;
+          display.drawLine(cx, cy, cx + (int)(cosf(ha) * 13), cy + (int)(sinf(ha) * 13), SSD1306_WHITE);
+          display.drawLine(cx, cy, cx + (int)(cosf(ma) * 19), cy + (int)(sinf(ma) * 19), SSD1306_WHITE);
+          if (faceCfg.showSeconds) {
+            float sa = (tmv.tm_sec * 6.0f - 90.0f) * 0.0174533f;
+            display.drawLine(cx, cy, cx + (int)(cosf(sa) * 21), cy + (int)(sinf(sa) * 21), SSD1306_WHITE);
+          }
+        }
+        display.setTextSize(1);
+        display.setCursor(68, 20);
+        display.print(timeBuf);
+        if (!faceCfg.use24h && ampmBuf[0]) {
+          display.setCursor(68, 29);
+          display.print(ampmBuf);
+        }
+        display.setCursor(68, 38);
+        display.print(dateBuf);
+        break;
+      }
+      default: break;  // CLOCK_HIDDEN: widgets only
+    }
 
-  display.setCursor(0, 42);
-  display.print(F("STEPS "));
-  display.print((unsigned long)syncSteps);
+    // Bottom row slot.
+    display.setTextSize(1);
+    switch (faceCfg.bottom) {
+      case BSLOT_DATE:
+        display.setCursor(2, 54);
+        display.print(dateBuf);
+        break;
+      case BSLOT_STEPS_WEATHER: {
+        int ta = syncTemp10 < 0 ? -syncTemp10 : syncTemp10;
+        char b[32];
+        snprintf(b, sizeof(b), "%lu %s%d.%dC %s", (unsigned long)syncSteps,
+                 syncTemp10 < 0 ? "-" : "", ta / 10, ta % 10, weatherLabel(syncIcon));
+        display.setCursor(2, 54);
+        display.print(b);
+        break;
+      }
+      case BSLOT_BATTERY_BAR: {
+        int pct = syncBatt < 0 ? 0 : (syncBatt > 100 ? 100 : syncBatt);
+        display.drawRect(2, 57, 116, 5, SSD1306_WHITE);
+        int w = (112 * pct) / 100;
+        if (w > 0) display.fillRect(3, 58, w, 3, SSD1306_WHITE);
+        break;
+      }
+      case BSLOT_VISUALIZER: {
+        for (int i = 0; i < 20; i++) {
+          int x = 2 + i * 6;
+          uint32_t ph = (millis() / 110UL) + (uint32_t)i * 3UL;
+          int h = 2 + (int)(ph % 7UL);
+          if (config.micEnabled) h += (int)micLevel * 2;
+          if (h > 9) h = 9;
+          display.fillRect(x, 63 - h, 4, h, SSD1306_WHITE);
+        }
+        break;
+      }
+      default: break;
+    }
+  }
 
-  display.setCursor(0, 53);
-  display.print(netLabel());
-
-  drawWifiCountdown();
+  if (faceCfg.showBorder) display.drawRect(0, 0, 128, 64, SSD1306_WHITE);
+  if (faceCfg.burnInShift) applyBurnInShift();
+  if (faceCfg.invertDisplay) {
+    uint8_t *buf = display.getBuffer();
+    for (int i = 0; i < 1024; i++) buf[i] = (uint8_t)~buf[i];
+  }
+  drawWifiDot();
   display.display();
 }
 
 static void drawConnecting() {
   if (!displayOk) return;
   display.clearDisplay();
-  centerText("OLO", 4, 10);
-  centerText("joining Wi-Fi", 1, 40);
-  centerText("please wait", 1, 51);
+  centerText("joining Wi-Fi", 1, 26);
+  centerText("please wait", 1, 37);
   display.display();
 }
 
@@ -1327,10 +1525,9 @@ static void exitGame() {
                 (unsigned long)gameBest);
   sendTelemetry(EVT_GAME, activeGame, GAME_EV_EXIT, 0);
   activeGame = -1;
-  activeFace = "dashboard";
   gameOver = false;
-  lastIdleDraw = 0;
-  drawIdle();
+  applyConfiguredFace();
+  if (activeFace == "dashboard" || activeFace == "minimal") drawIdle();
 }
 
 static void gameInput(uint8_t clicks) {
@@ -1580,9 +1777,9 @@ static bool startAnimPlayback(const String &path) {
 }
 
 // Replay the last successfully uploaded animation after a reboot.
-static void resumeLastAnimation() {
+static bool resumeLastAnimation() {
   File f = LittleFS.open("/last.txt", "r");
-  if (!f) return;
+  if (!f) return false;
   String path = f.readStringUntil('\n');
   f.close();
   path.trim();
@@ -1590,8 +1787,10 @@ static void resumeLastAnimation() {
     if (startAnimPlayback(path)) {
       Serial.printf("[anim] resumed %s (%u frames @ %u fps)\n", path.c_str(), animFrames, animFps);
       lastIdleDraw = 0;
+      return true;
     }
   }
+  return false;
 }
 
 static void serviceAnimation() {
@@ -1616,7 +1815,8 @@ static void serviceAnimation() {
       animIndex = 0;
     } else {
       stopAnimPlayback();
-      activeFace = "dashboard";
+      if (faceCfg.faceMode != FACE_SAVED_ANIM) applyConfiguredFace();
+      else activeFace = "dashboard";
       lastIdleDraw = 0;
       return;
     }
@@ -1628,6 +1828,81 @@ static void serviceAnimation() {
 // ---------------------------------------------------------------------------
 // LittleFS + layout
 // ---------------------------------------------------------------------------
+
+static void sanitizeFaceLayout(FaceLayout &c) {
+  if (c.faceMode > FACE_MINIMAL) c.faceMode = FACE_CUSTOM;
+  if (c.clockStyle > CLOCK_HIDDEN) c.clockStyle = CLOCK_BIG;
+  if (c.topLeft > SLOT_DAY) c.topLeft = SLOT_OFF;
+  if (c.topRight > SLOT_DAY) c.topRight = SLOT_OFF;
+  if (c.bottom > BSLOT_VISUALIZER) c.bottom = BSLOT_OFF;
+}
+
+// Parses a v1 (16-byte) or v2 (32-byte) layout image. v1 widget flags migrate
+// to the v2 defaults so an old layout file keeps its previous look.
+static bool parseFaceLayout(const uint8_t *b, size_t len, FaceLayout &out) {
+  if (len < 16 || b[0] != 'Q' || b[1] != 'X') return false;
+  out = FaceLayout();
+  if (b[2] == 1) {
+    uint8_t f = b[3];
+    out.use24h = (f & 0x40) != 0;
+    out.burnInShift = (f & 0x80) != 0;
+    out.clockStyle = (f & 0x01) ? CLOCK_BIG : CLOCK_HIDDEN;
+    out.fontId = b[4];
+    out.timerMinutes = b[5];
+    out.tintId = b[6];
+    out.contrast = b[7];
+    out.weatherIcon = b[8];
+    out.legacyFlags = f;
+    if (!(f & 0x08)) out.topRight = SLOT_OFF;                    // battery widget was hidden
+    if (!(f & 0x04) && !(f & 0x02)) out.bottom = BSLOT_OFF;      // steps+weather were hidden
+    return true;
+  }
+  if (b[2] != 2 || len < 32) return false;
+  uint8_t fl = b[3];
+  out.use24h = (fl & 0x01) != 0;
+  out.showSeconds = (fl & 0x02) != 0;
+  out.showBorder = (fl & 0x04) != 0;
+  out.invertDisplay = (fl & 0x08) != 0;
+  out.burnInShift = (fl & 0x10) != 0;
+  out.fontId = b[4];
+  out.timerMinutes = b[5];
+  out.tintId = b[6];
+  out.contrast = b[7];
+  out.weatherIcon = b[8];
+  out.faceMode = b[9];
+  out.clockStyle = b[10];
+  out.topLeft = b[11];
+  out.topRight = b[12];
+  out.bottom = b[13];
+  out.legacyFlags = b[16];
+  sanitizeFaceLayout(out);
+  return true;
+}
+
+static void serializeFaceLayout(const FaceLayout &c, uint8_t *b) {
+  memset(b, 0, 32);
+  b[0] = 'Q';
+  b[1] = 'X';
+  b[2] = 2;
+  uint8_t fl = 0;
+  if (c.use24h) fl |= 0x01;
+  if (c.showSeconds) fl |= 0x02;
+  if (c.showBorder) fl |= 0x04;
+  if (c.invertDisplay) fl |= 0x08;
+  if (c.burnInShift) fl |= 0x10;
+  b[3] = fl;
+  b[4] = c.fontId;
+  b[5] = c.timerMinutes;
+  b[6] = c.tintId;
+  b[7] = c.contrast;
+  b[8] = c.weatherIcon;
+  b[9] = c.faceMode;
+  b[10] = c.clockStyle;
+  b[11] = c.topLeft;
+  b[12] = c.topRight;
+  b[13] = c.bottom;
+  b[16] = c.legacyFlags;
+}
 
 static void initFilesystem() {
   LittleFSConfig cfg;
@@ -1645,28 +1920,30 @@ static void initFilesystem() {
   }
 
   File f = LittleFS.open("/layout.bin", "r");
-  if (f && f.size() >= 16) {
-    if (f.read(layoutBytes, 16) == 16 && layoutBytes[0] == 'Q' && layoutBytes[1] == 'X') {
+  if (f) {
+    uint8_t data[32];
+    size_t n = f.read(data, sizeof(data));
+    f.close();
+    FaceLayout parsed;
+    if (n >= 16 && parseFaceLayout(data, n, parsed)) {
+      faceCfg = parsed;
       layoutValid = true;
-      layoutContrast = layoutBytes[7];
-      applyContrast(layoutContrast);
+      serializeFaceLayout(faceCfg, layoutBytes);
+      applyContrast(faceCfg.contrast);
     }
   }
-  if (f) f.close();
 }
 
-static bool saveLayout(const uint8_t *data, size_t len) {
-  if (len < 16) return false;
+static bool saveLayoutCurrent() {
+  serializeFaceLayout(faceCfg, layoutBytes);
   File f = LittleFS.open("/layout.bin", "w");
   if (!f) return false;
-  size_t written = f.write(data, 16);
+  size_t written = f.write(layoutBytes, 32);
   f.close();
-  if (written != 16) return false;
-  memcpy(layoutBytes, data, 16);
+  if (written != 32) return false;
   layoutValid = true;
-  layoutContrast = layoutBytes[7];
-  applyContrast(layoutContrast);
-  saveState(); // persist face/widget changes
+  applyContrast(faceCfg.contrast);
+  saveState();  // persist face/widget changes
   return true;
 }
 
@@ -1954,7 +2231,7 @@ static void handleSync(WiFiClient &client, const HttpRequest &req) {
   syncValid = true;
   syncAtMs = millis();
   if (!liveMode) lastIdleDraw = 0;
-  activeFace = "dashboard";
+  if (activeGame < 0 && !liveMode) applyConfiguredFace();
   saveState(); // persist on /sync
   Serial.printf("[sync] epoch=%lu tz=%ld temp=%dC steps=%lu batt=%d chg=%d\n",
                 (unsigned long)syncEpoch, (long)syncTz, (int)syncTemp10 / 10,
@@ -1965,7 +2242,7 @@ static void handleSync(WiFiClient &client, const HttpRequest &req) {
 static void handleLayout(WiFiClient &client, const HttpRequest &req) {
   if (req.contentLength < 16) {
     if (req.contentLength) drainBody(client, req.contentLength);
-    sendText(client, 400, "layout needs 16 bytes");
+    sendText(client, 400, "layout needs 16 or 32 bytes");
     return;
   }
   uint8_t buf[64];
@@ -1974,17 +2251,20 @@ static void handleLayout(WiFiClient &client, const HttpRequest &req) {
     sendText(client, 400, "layout body incomplete");
     return;
   }
-  if (got < 16 || buf[0] != 'Q' || buf[1] != 'X' || buf[2] != 1) {
+  FaceLayout parsed;
+  if (!parseFaceLayout(buf, got, parsed)) {
     sendText(client, 400, "bad layout magic/version");
     return;
   }
-  if (!saveLayout(buf, 16)) {
+  faceCfg = parsed;
+  if (!saveLayoutCurrent()) {
     sendText(client, 500, "layout save failed");
     return;
   }
-  activeFace = "customizer";
-  lastIdleDraw = 0;
-  Serial.printf("[layout] saved contrast=%u font=%u\n", layoutBytes[7], layoutBytes[4]);
+  if (activeGame < 0 && !liveMode) applyConfiguredFace();
+  Serial.printf("[layout] v%u face=%u clock=%u TL=%u TR=%u B=%u font=%u contrast=%u\n",
+                (unsigned)buf[2], faceCfg.faceMode, faceCfg.clockStyle, faceCfg.topLeft,
+                faceCfg.topRight, faceCfg.bottom, faceCfg.fontId, faceCfg.contrast);
   sendResponse(client, 200, "application/json", F("{\"ok\":true}"));
 }
 
@@ -2205,6 +2485,26 @@ static void sendConfig(WiFiClient &client) {
   json += String(config.micSensitivity);
   json += F(",\"micAction\":");
   json += String(config.micAction);
+  json += F(",\"faceMode\":");
+  json += String(faceCfg.faceMode);
+  json += F(",\"clockStyle\":");
+  json += String(faceCfg.clockStyle);
+  json += F(",\"use24h\":");
+  json += String(faceCfg.use24h ? 1 : 0);
+  json += F(",\"showSeconds\":");
+  json += String(faceCfg.showSeconds ? 1 : 0);
+  json += F(",\"topLeftSlot\":");
+  json += String(faceCfg.topLeft);
+  json += F(",\"topRightSlot\":");
+  json += String(faceCfg.topRight);
+  json += F(",\"bottomSlot\":");
+  json += String(faceCfg.bottom);
+  json += F(",\"showBorder\":");
+  json += String(faceCfg.showBorder ? 1 : 0);
+  json += F(",\"invertDisplay\":");
+  json += String(faceCfg.invertDisplay ? 1 : 0);
+  json += F(",\"burnInShift\":");
+  json += String(faceCfg.burnInShift ? 1 : 0);
   json += F(",\"protocol\":");
   json += String(OLO_PROTOCOL_VERSION);
   json += F(",\"firmware\":\"");
@@ -2251,16 +2551,29 @@ static void handleConfig(WiFiClient &client, const HttpRequest &req) {
     if (jsonKeyInt(body, "micEnabled", v)) config.micEnabled = (uint8_t)v;
     if (jsonKeyInt(body, "micSensitivity", v)) config.micSensitivity = (uint8_t)v;
     if (jsonKeyInt(body, "micAction", v)) config.micAction = (uint8_t)v;
+    if (jsonKeyInt(body, "faceMode", v)) faceCfg.faceMode = (uint8_t)v;
+    if (jsonKeyInt(body, "clockStyle", v)) faceCfg.clockStyle = (uint8_t)v;
+    if (jsonKeyInt(body, "use24h", v)) faceCfg.use24h = v != 0;
+    if (jsonKeyInt(body, "showSeconds", v)) faceCfg.showSeconds = v != 0;
+    if (jsonKeyInt(body, "topLeftSlot", v)) faceCfg.topLeft = (uint8_t)v;
+    if (jsonKeyInt(body, "topRightSlot", v)) faceCfg.topRight = (uint8_t)v;
+    if (jsonKeyInt(body, "bottomSlot", v)) faceCfg.bottom = (uint8_t)v;
+    if (jsonKeyInt(body, "showBorder", v)) faceCfg.showBorder = v != 0;
+    if (jsonKeyInt(body, "invertDisplay", v)) faceCfg.invertDisplay = v != 0;
+    if (jsonKeyInt(body, "burnInShift", v)) faceCfg.burnInShift = v != 0;
   }
+  sanitizeFaceLayout(faceCfg);
 
   configSanitize();
   bool ok = saveConfig();
+  ok = saveLayoutCurrent() && ok;
   configureShakeInput();
   configureMicInput();
   lastIdleDraw = 0;
-  Serial.printf("[config] saved click=%ums hold=%ums window=%us shake=%u mic=%u autoCall=%u\n",
+  if (activeGame < 0 && !liveMode) applyConfiguredFace();
+  Serial.printf("[config] saved click=%ums hold=%ums window=%us shake=%u mic=%u autoCall=%u face=%u clock=%u\n",
                 config.clickWindowMs, config.holdMs, config.bootWifiSec, config.shakeEnabled,
-                config.micEnabled, config.autoCallButton);
+                config.micEnabled, config.autoCallButton, faceCfg.faceMode, faceCfg.clockStyle);
   if (!ok) {
     sendText(client, 500, "config save failed");
     return;
@@ -2584,6 +2897,13 @@ static void handleSerialCommand(String line) {
                   config.shakeAction);
     Serial.printf("micEnabled    : %u\nmicSens       : %u\nmicAction     : %u\n",
                   config.micEnabled, config.micSensitivity, config.micAction);
+    Serial.printf("faceMode      : %u\nclockStyle    : %u\nuse24h        : %u\nshowSeconds   : %u\n",
+                  faceCfg.faceMode, faceCfg.clockStyle, faceCfg.use24h ? 1 : 0,
+                  faceCfg.showSeconds ? 1 : 0);
+    Serial.printf("topLeft       : %u\ntopRight      : %u\nbottom        : %u\nborder        : %u\ninvert        : %u\nburnIn        : %u\n",
+                  faceCfg.topLeft, faceCfg.topRight, faceCfg.bottom,
+                  faceCfg.showBorder ? 1 : 0, faceCfg.invertDisplay ? 1 : 0,
+                  faceCfg.burnInShift ? 1 : 0);
   } else if (line.equalsIgnoreCase("STATUS")) {
     Serial.printf("firmware   : OLO-FW %s\n", OLO_FW_VERSION);
     Serial.printf("power      : %s\n", devOtaMode ? "OTA Recovery" : (saveMode ? "Offline (Wi-Fi OFF)" : "Wi-Fi ON"));
@@ -2595,7 +2915,8 @@ static void handleSerialCommand(String line) {
     Serial.printf("rssi       : %d dBm\n", saveMode ? 0 : WiFi.RSSI());
     Serial.printf("face       : %s\n", activeFace.c_str());
     Serial.printf("synced     : %s\n", syncValid ? "yes" : "no");
-    Serial.printf("layout     : %s contrast=%u\n", layoutValid ? "yes" : "no", layoutContrast);
+    Serial.printf("layout     : %s contrast=%u faceMode=%u clock=%u\n", layoutValid ? "yes" : "no",
+                  layoutContrast, faceCfg.faceMode, faceCfg.clockStyle);
     Serial.printf("anim       : %s frames=%u fps=%u\n", animPlaying ? "playing" : "idle", animFrames,
                   animFps);
     Serial.printf("game       : %d score=%lu best=%lu\n", activeGame, (unsigned long)gameScore,
@@ -2653,6 +2974,28 @@ static void closeWifiRadio() {
   Serial.println(F("[power] Wi-Fi OFF (softAPdisconnect + WIFI_OFF + forceSleepBegin)"));
 }
 
+// Switches the glass to the user's configured main face (faceMode) and logs
+// it. Called at boot (after the splash), on /sync, /layout and /config face
+// changes, when entering Offline Mode, after games, and on light-sleep wake.
+static void applyConfiguredFace() {
+  lastIdleDraw = 0;
+  if (faceCfg.faceMode == FACE_EMO) {
+    if (animPlaying) stopAnimPlayback();
+    activeFace = "emo";
+  } else if (faceCfg.faceMode == FACE_SAVED_ANIM) {
+    if (!animPlaying && !resumeLastAnimation()) activeFace = "dashboard";
+    // resumeLastAnimation/startAnimPlayback already set activeFace = "studio"
+  } else if (faceCfg.faceMode == FACE_MINIMAL) {
+    if (animPlaying) stopAnimPlayback();
+    activeFace = "minimal";
+  } else {
+    if (animPlaying) stopAnimPlayback();
+    activeFace = "dashboard";
+  }
+  Serial.printf("[face] main -> %s (mode=%u clock=%u)\n", activeFace.c_str(), faceCfg.faceMode,
+                faceCfg.clockStyle);
+}
+
 // Offline ultra-low-power mode: faces, games and the button keep working.
 static void enterSaveMode() {
   if (saveMode) return;
@@ -2662,11 +3005,9 @@ static void enterSaveMode() {
   udpDirty = false;
   closeWifiRadio();
   saveState();
-  activeFace = "dashboard";
-  lastIdleDraw = 0;
+  applyConfiguredFace();
   if (displayOk) display.ssd1306_command(SSD1306_DISPLAYON);
-  drawIdle();
-  resumeLastAnimation();
+  if (activeFace == "dashboard" || activeFace == "minimal") drawIdle();
   Serial.println(F("[power] Offline Mode ON (1-minute Light Sleep when idle)"));
 }
 
@@ -2931,6 +3272,8 @@ static void nextFace() {
   if (activeFace == "dashboard") {
     activeFace = "emo";
   } else if (activeFace == "emo") {
+    activeFace = "minimal";
+  } else if (activeFace == "minimal") {
     activeFace = "dashboard";
     cycleSavedAnimations();
     return;
@@ -3117,9 +3460,7 @@ static void serviceSaveSleep() {
   if (displayOk) { display.ssd1306_command(SSD1306_DISPLAYON); }
   if (config.micEnabled) micBiasEnable();
   lastActivityMs = millis();
-  activeFace = "dashboard";
-  lastIdleDraw = 0;
-  drawIdle();
+  applyConfiguredFace();
   Serial.println(F("[power] woke from light sleep on GPIO14 LOW; time advanced via RTC"));
 }
 
@@ -3272,22 +3613,28 @@ void setup() {
   configureMicInput();
   randomSeed(ESP.getCycleCount());
 
-  runBootAnimation();
+  // No layout file yet but a saved animation exists (e.g. first boot after the
+  // test-animation flash): keep showing that animation as the main face.
+  if (!layoutValid && LittleFS.exists("/last.txt")) faceCfg.faceMode = FACE_SAVED_ANIM;
 
   lastLiveMs = millis();
   lastIdleDraw = 0;
-  activeFace = "dashboard";
   lastActivityMs = millis();
 
   if (bootHold || crashLoopRecovery) {
     bootHoldPress = true;
     buttonDown = true;
     buttonDownAtMs = 0;
+    runBootSplash();  // 1.5 s OLO logo, then the OTA Recovery screen
     enterDevOtaMode();
   } else {
     wifiEnabled = false;
-    openWifiWindow();
-    drawIdle();
+    openWifiWindow();  // 10 s Wi-Fi window starts now, quietly under the splash
+    runBootSplash();   // 1.5 s OLO logo only, then the user's main face
+    applyConfiguredFace();
+    Serial.printf("[boot] splash done at %lums, faceMode=%u clockStyle=%u\n",
+                  (unsigned long)millis(), faceCfg.faceMode, faceCfg.clockStyle);
+    if (displayOk && (activeFace == "dashboard" || activeFace == "minimal")) drawIdle();
   }
 
   printHelp();

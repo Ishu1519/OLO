@@ -115,8 +115,8 @@ pio run -d firmware/olo -t upload --upload-port COM8
 
 ## 8. Bring-up checklist
 
-1. Power on with the OLED connected — expect the 2.8 s boot animation
-   (`OLO` scanline reveal → `by QuX Labs` wipe).
+1. Power on with the OLED connected — expect the 1.5 s `OLO` boot splash,
+   then your configured main face (Custom Watch / Emo Robot / Saved Animation / Minimal Clock).
 2. Open the serial monitor at **115200** and confirm:
    - `[oled] probe 0x3C=1`
    - `[oled] SSD1306 ready at 0x3C @ 400 kHz`
@@ -126,7 +126,7 @@ pio run -d firmware/olo -t upload --upload-port COM8
    - `[wifi] window open 10s -> 192.168.4.1`
 3. Send `TEST` → bright border + `OLO OK` + `by QuX Labs` must be visible on the glass.
 4. Join `OLO` (`olo12345`) and open `http://192.168.4.1/hello`.
-5. Let the window expire → `[power] Wi-Fi OFF` then `[power] Offline Mode ON`.
+5. Let the window expire → `[power] Wi-Fi OFF` (corner dot vanishes) then `[power] Offline Mode ON`.
 6. Hold the button 10 s → panel shows `OTA READY / 192.168.4.1/update`.
 
 ## 9. Safety

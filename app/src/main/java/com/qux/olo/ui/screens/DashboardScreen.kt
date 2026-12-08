@@ -39,6 +39,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -57,8 +62,11 @@ import com.qux.olo.ui.components.OloChip
 import com.qux.olo.ui.components.SectionCard
 import com.qux.olo.ui.components.StatusPill
 import com.qux.olo.ui.components.TactileButton
+import com.qux.olo.ui.render.CustomizerFaceRenderer
 import com.qux.olo.ui.render.formatBytes
 import com.qux.olo.ui.render.formatSteps
+import com.qux.olo.core.oled.OledFramebuffer
+import kotlinx.coroutines.delay
 import com.qux.olo.ui.theme.OloAccent
 import com.qux.olo.ui.theme.OloBorder
 import com.qux.olo.ui.theme.OloDanger
@@ -97,6 +105,10 @@ fun DashboardScreen(state: OloUiState, vm: OloViewModel) {
                     if (state.connection.connected) OloSuccess else OloDanger,
                 )
             }
+        }
+
+        item {
+            MainFaceCustomizerCard(state, vm)
         }
 
         item {
@@ -225,65 +237,6 @@ fun DashboardScreen(state: OloUiState, vm: OloViewModel) {
 
         item {
             SectionCard(
-                title = "Wearable face",
-                subtitle = "Active face selector + modular widgets",
-                trailing = {
-                    StatusPill("${state.customizer.visibleWidgetCount} WIDGETS", OloAccent)
-                },
-            ) {
-                // ACTIVE FACE selector
-                Text("ACTIVE FACE", color = OloSecondaryDim, fontSize = 8.sp, letterSpacing = 1.2.sp)
-                Spacer(Modifier.height(5.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OloChip(
-                        "Watch Face",
-                        selected = state.activeAnimationId == null && !state.sleeping,
-                        onClick = { vm.selectAnimation(null); vm.wake() },
-                        modifier = Modifier.weight(1f),
-                    )
-                    OloChip(
-                        "Saved Animation",
-                        selected = state.activeAnimationId != null,
-                        onClick = { state.savedAnimations.firstOrNull()?.let { vm.selectAnimation(it.id) } },
-                        modifier = Modifier.weight(1f),
-                    )
-                    OloChip(
-                        "Blank",
-                        selected = state.sleeping,
-                        onClick = { vm.sleepNow() },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                InfoLine("Font", state.customizer.fontStyle.label + " • " + state.customizer.fontStyle.detail)
-                InfoLine("Clock", if (state.customizer.use24Hour) "24-hour" else "12-hour")
-                InfoLine("Burn-in shift", if (state.customizer.burnInShift) "enabled" else "off")
-                InfoLine(
-                    "Active animation",
-                    state.activeAnimation?.name ?: "live dashboard",
-                    if (state.activeAnimation != null) OloYellow else OloSecondary,
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TactileButton(
-                        "Open customizer",
-                        { vm.selectScreen(OloScreen.CUSTOMIZER) },
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Outlined.Tune,
-                    )
-                    TactileButton(
-                        "Push layout",
-                        vm::pushLayout,
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Outlined.Send,
-                        filled = false,
-                    )
-                }
-            }
-        }
-
-        item {
-            SectionCard(
                 title = "Animation library",
                 subtitle = "${formatBytes(state.storageUsedBytes)} used • ${state.storageFreeFrames} frames free",
                 trailing = {
@@ -366,6 +319,119 @@ fun DashboardScreen(state: OloUiState, vm: OloViewModel) {
 
         item { Spacer(Modifier.height(4.dp)) }
     }
+}
+
+@Composable
+private fun MainFaceCustomizerCard(state: OloUiState, vm: OloViewModel) {
+    val c = state.customizer
+    SectionCard(
+        title = "Main face",
+        subtitle = "What OLO shows after the startup logo",
+        trailing = {
+            StatusPill(
+                when (c.faceMode) {
+                    1 -> "EMO ROBOT"
+                    2 -> "SAVED ANIMATION"
+                    3 -> "MINIMAL CLOCK"
+                    else -> "CUSTOM WATCH"
+                },
+                OloAccent,
+            )
+        },
+    ) {
+        MainFacePreview(state)
+        Spacer(Modifier.height(10.dp))
+
+        ChipGroup(
+            "Face mode",
+            listOf(0 to "Custom Watch", 1 to "Emo Robot", 2 to "Saved Animation", 3 to "Minimal Clock"),
+            c.faceMode,
+            vm::setFaceMode,
+        )
+
+        if (c.faceMode == 0) {
+            ChipGroup(
+                "Clock style",
+                listOf(0 to "Big Digital", 1 to "Center Minimal", 2 to "Split Time+Date", 3 to "Analog Dial", 4 to "Hidden"),
+                c.clockStyle,
+                vm::setClockStyle,
+            )
+            val slotOptions = listOf(0 to "Off", 1 to "Date", 2 to "Battery %", 3 to "Steps", 4 to "Weather", 5 to "Day")
+            ChipGroup("Top left", slotOptions, c.topLeftSlot, vm::setTopLeftSlot)
+            ChipGroup("Top right", slotOptions, c.topRightSlot, vm::setTopRightSlot)
+            ChipGroup(
+                "Bottom row",
+                listOf(0 to "Off", 1 to "Date", 2 to "Steps + Weather", 3 to "Battery Bar", 4 to "Visualizer"),
+                c.bottomSlot,
+                vm::setBottomSlot,
+            )
+        }
+
+        Text("Display", color = OloSecondaryDim, fontSize = 8.sp, letterSpacing = 1.2.sp)
+        Spacer(Modifier.height(5.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            item {
+                OloChip("24h", selected = c.use24Hour, onClick = { vm.setUse24Hour(true) })
+            }
+            item {
+                OloChip("12h", selected = !c.use24Hour, onClick = { vm.setUse24Hour(false) })
+            }
+            item {
+                OloChip("Seconds", selected = c.showSeconds, onClick = { vm.setShowSeconds(!c.showSeconds) })
+            }
+            item {
+                OloChip("Border", selected = c.showBorder, onClick = { vm.setShowBorder(!c.showBorder) })
+            }
+            item {
+                OloChip("Invert", selected = c.invertDisplay, onClick = { vm.setInvertDisplay(!c.invertDisplay) })
+            }
+            item {
+                OloChip("Burn-in shift", selected = c.burnInShift, onClick = { vm.setCustomizerBurnIn(!c.burnInShift) })
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        TactileButton(
+            "Sync main face",
+            vm::syncMainFace,
+            modifier = Modifier.fillMaxWidth(),
+            icon = Icons.Outlined.Send,
+        )
+    }
+}
+
+@Composable
+private fun ChipGroup(label: String, options: List<Pair<Int, String>>, selected: Int, onPick: (Int) -> Unit) {
+    Text(label.uppercase(), color = OloSecondaryDim, fontSize = 8.sp, letterSpacing = 1.2.sp)
+    Spacer(Modifier.height(5.dp))
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(options) { (value, text) ->
+            OloChip(text, selected = selected == value, onClick = { onPick(value) })
+        }
+    }
+    Spacer(Modifier.height(9.dp))
+}
+
+@Composable
+private fun MainFacePreview(state: OloUiState) {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(200)
+        }
+    }
+    val startedAt = remember { System.currentTimeMillis() }
+    val fb = remember { OledFramebuffer() }
+    val c = state.customizer
+    val pixels = remember(
+        nowMs, c, state.battery, state.charging, state.steps,
+        state.weatherTemp, state.weatherIcon, state.connection.connected, state.savedAnimations,
+    ) {
+        fb.clear()
+        CustomizerFaceRenderer.renderMainFace(fb, state, nowMs, nowMs - startedAt)
+        fb.pixels.copyOf()
+    }
+    MiniOledThumbnail(pixels = pixels, tint = state.tint, modifier = Modifier.fillMaxWidth())
 }
 
 @Composable

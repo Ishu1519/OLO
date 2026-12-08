@@ -92,7 +92,7 @@ the phone, so OLO can blit it straight into the panel buffer.
 | `GET /hello` | app → OLO | `{"device":"OLO-QUX","proto":2,"fw":"2.0.0"}` |
 | `GET /status` | app → OLO | JSON: firmware, mode, IP, RSSI, heap, uptime, layout/animation state |
 | `POST /sync` | app → OLO | `application/x-www-form-urlencoded`: `epoch`, `tz`, `temp`, `icon`, `steps`, `batt`, `chg` |
-| `POST /layout` | app → OLO | 1,024-byte layout buffer (`byte 4` = font, `byte 7` = contrast) |
+| `POST /layout` | app → OLO | 32-byte layout v2 (face mode, clock style, top/bottom slots, border/invert/burn-in) |
 | `POST /upload?name=` | app → OLO | raw `.anim` stream (see below), committed atomically to LittleFS |
 | `POST /config` | app → OLO | button / shake / mic / Wi-Fi window JSON |
 | `GET /scores` | app → OLO | five game high scores |

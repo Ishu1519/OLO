@@ -29,6 +29,21 @@ data class OloConfig(
     val shakeSensitivity: Int = 1,
     /** 0 = EmoReactOnly, 1 = SwitchFace, 2 = NextAnim, 3 = Off. */
     val shakeAction: Int = 0,
+    // Main-face customization (mirrored in /layout.bin v2; persisted on OLO).
+    /** 0 = Custom Watch, 1 = Emo Robot, 2 = Saved Animation, 3 = Clean Minimal Clock. */
+    val faceMode: Int = 0,
+    /** 0 = Big Digital, 1 = Center Minimal, 2 = Split Time+Date, 3 = Analog Dial, 4 = Hidden. */
+    val clockStyle: Int = 0,
+    val use24h: Boolean = true,
+    val showSeconds: Boolean = false,
+    /** 0 = Off, 1 = Date, 2 = Battery %, 3 = Steps, 4 = Weather, 5 = Day. */
+    val topLeftSlot: Int = 1,
+    val topRightSlot: Int = 2,
+    /** 0 = Off, 1 = Date, 2 = Steps + Weather, 3 = Battery Bar, 4 = Audio Visualizer. */
+    val bottomSlot: Int = 2,
+    val showBorder: Boolean = false,
+    val invertDisplay: Boolean = false,
+    val burnInShift: Boolean = false,
 ) {
     fun sanitized(): OloConfig = copy(
         clickWindowMs = clickWindowMs.coerceIn(MIN_CLICK_WINDOW_MS, MAX_CLICK_WINDOW_MS),
@@ -37,6 +52,11 @@ data class OloConfig(
         onlineActions = normalizeActions(onlineActions, MAX_ONLINE_ACTION, DEFAULT_ONLINE_ACTIONS),
         shakeSensitivity = shakeSensitivity.coerceIn(0, 2),
         shakeAction = shakeAction.coerceIn(0, 3),
+        faceMode = faceMode.coerceIn(0, 3),
+        clockStyle = clockStyle.coerceIn(0, 4),
+        topLeftSlot = topLeftSlot.coerceIn(0, 5),
+        topRightSlot = topRightSlot.coerceIn(0, 5),
+        bottomSlot = bottomSlot.coerceIn(0, 4),
     )
 
     /** Compact JSON accepted by the firmware's key scanner. */
@@ -50,6 +70,16 @@ data class OloConfig(
         append(",\"shakeEnabled\":").append(if (shakeEnabled) 1 else 0)
         append(",\"shakeSensitivity\":").append(shakeSensitivity)
         append(",\"shakeAction\":").append(shakeAction)
+        append(",\"faceMode\":").append(faceMode)
+        append(",\"clockStyle\":").append(clockStyle)
+        append(",\"use24h\":").append(if (use24h) 1 else 0)
+        append(",\"showSeconds\":").append(if (showSeconds) 1 else 0)
+        append(",\"topLeftSlot\":").append(topLeftSlot)
+        append(",\"topRightSlot\":").append(topRightSlot)
+        append(",\"bottomSlot\":").append(bottomSlot)
+        append(",\"showBorder\":").append(if (showBorder) 1 else 0)
+        append(",\"invertDisplay\":").append(if (invertDisplay) 1 else 0)
+        append(",\"burnInShift\":").append(if (burnInShift) 1 else 0)
         append('}')
     }
 
@@ -95,6 +125,16 @@ data class OloConfig(
                 shakeEnabled = bool("shakeEnabled", false),
                 shakeSensitivity = int("shakeSensitivity", 1),
                 shakeAction = int("shakeAction", 0),
+                faceMode = int("faceMode", 0),
+                clockStyle = int("clockStyle", 0),
+                use24h = bool("use24h", true),
+                showSeconds = bool("showSeconds", false),
+                topLeftSlot = int("topLeftSlot", 1),
+                topRightSlot = int("topRightSlot", 2),
+                bottomSlot = int("bottomSlot", 2),
+                showBorder = bool("showBorder", false),
+                invertDisplay = bool("invertDisplay", false),
+                burnInShift = bool("burnInShift", false),
             ).sanitized()
         }
 
