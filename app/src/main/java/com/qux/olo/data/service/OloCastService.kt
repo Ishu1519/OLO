@@ -22,7 +22,6 @@ class OloCastService : Service() {
         const val ACTION_START = "com.qux.olo.action.START_CAST"
         const val ACTION_STOP = "com.qux.olo.action.STOP_CAST"
         const val EXTRA_IP = "extra_ip"
-        const val EXTRA_DEMO = "extra_demo"
         private const val CHANNEL_ID = "olo_cast"
         private const val NOTIFICATION_ID = 4210
     }
@@ -39,14 +38,11 @@ class OloCastService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val demo = intent?.getBooleanExtra(EXTRA_DEMO, false) ?: false
         val ip = intent?.getStringExtra(EXTRA_IP)
             ?: getSharedPreferences("olo", MODE_PRIVATE).getString("device_ip", "192.168.4.1")
             ?: "192.168.4.1"
-        startForegroundNotification(demo)
-        if (!demo) {
-            OloCastBus.start()
-        }
+        startForegroundNotification()
+        OloCastBus.start()
         return START_STICKY
     }
 
@@ -57,7 +53,7 @@ class OloCastService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startForegroundNotification(demo: Boolean) {
+    private fun startForegroundNotification() {
         val stopIntent = Intent(this, OloCastService::class.java).setAction(ACTION_STOP)
         val stopPending = PendingIntent.getService(
             this,
@@ -68,10 +64,7 @@ class OloCastService : Service() {
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_olo)
             .setContentTitle(getString(R.string.cast_notification_title))
-            .setContentText(
-                if (demo) getString(R.string.cast_notification_demo)
-                else getString(R.string.cast_notification_text)
-            )
+            .setContentText(getString(R.string.cast_notification_text))
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)

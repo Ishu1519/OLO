@@ -115,7 +115,7 @@ fun OloApp(vm: OloViewModel = viewModel()) {
         containerColor = OloBlack,
         topBar = {
             OloTopBar(
-                connected = state.connection.connected || state.demoMode,
+                connected = state.connection.connected,
                 casting = casting,
                 onDisplay = { showDisplay = true },
             )

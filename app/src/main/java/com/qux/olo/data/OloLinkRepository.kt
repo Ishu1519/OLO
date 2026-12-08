@@ -1,6 +1,8 @@
 package com.qux.olo.data
 
 import android.content.Context
+import com.qux.olo.core.model.OloConfig
+import com.qux.olo.core.model.OloGameScores
 import com.qux.olo.data.network.NetworkRouter
 import com.qux.olo.data.network.OloCastBus
 import com.qux.olo.data.network.OloDeviceClient
@@ -11,12 +13,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /**
- * Real ESP-12 transport: HTTP control plane over NetworkRouter's bound client
+ * Real OLO transport: HTTP control plane over NetworkRouter's bound client
  * + UDP :4210 live stream. Includes a 2-second auto-discovery probe that
  * switches from Offline to Connected the instant 192.168.4.1 replies to
  * GET /status — no manual toggling required.
  */
-class Esp12OloRepository(
+class OloLinkRepository(
     private val context: Context,
     private val networkRouter: NetworkRouter,
 ) : OloHardwareRepository {
@@ -26,16 +28,14 @@ class Esp12OloRepository(
 
     private val _connection = MutableStateFlow(
         DeviceConnection(
-            demo = false,
             connected = false,
             ip = "192.168.4.1",
-            ssid = "OLO-ESP12",
+            ssid = "OLO",
             firmware = "unknown",
             rssi = -60,
         )
     )
     override val connection: StateFlow<DeviceConnection> = _connection.asStateFlow()
-    override val isDemo: Boolean = false
 
     override suspend fun connect(ip: String, ssid: String, password: String): Result<Unit> {
         val clean = ip.ifBlank { "192.168.4.1" }
@@ -101,6 +101,16 @@ class Esp12OloRepository(
 
     override suspend fun flashFirmware(data: ByteArray, onProgress: (Float) -> Unit): Result<Unit> =
         client.flashFirmware(_connection.value.ip, data, onProgress)
+
+    override suspend fun fetchConfig(): Result<OloConfig> = client.fetchConfig(_connection.value.ip)
+
+    override suspend fun pushConfig(config: OloConfig): Result<Unit> =
+        client.pushConfig(_connection.value.ip, config).map { }
+
+    override suspend fun fetchScores(): Result<OloGameScores> = client.fetchScores(_connection.value.ip)
+
+    override suspend fun launchGame(gameId: Int): Result<Unit> =
+        client.launchGame(_connection.value.ip, gameId)
 
     override fun streamFrame(frame: ByteArray, overlay: Boolean) {
         if (!_connection.value.connected) return

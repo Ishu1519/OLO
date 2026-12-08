@@ -1,6 +1,7 @@
 package com.qux.olo.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.Chat
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.Phone
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -76,6 +79,21 @@ fun LiveScreen(state: OloUiState, vm: OloViewModel) {
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+
+    // Storage Access Framework: no storage permission, and the pick survives restarts.
+    val audioLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            vm.openAudioFile(uri)
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -145,9 +163,17 @@ fun LiveScreen(state: OloUiState, vm: OloViewModel) {
         item {
             SectionCard(
                 title = "Now playing",
-                subtitle = if (state.live.usingDemoTrack) "Demo synced track • no network required" else "LRCLIB synced lyrics",
+                subtitle = when {
+                    state.live.localAudioLoaded -> "Local file • phone speaker / Bluetooth"
+                    state.live.usingDemoTrack -> "Sample synced track • no network required"
+                    else -> "LRCLIB synced lyrics"
+                },
                 trailing = {
-                    StatusPill(if (state.live.usingDemoTrack) "DEMO" else "LRCLIB", if (state.live.usingDemoTrack) OloYellow else OloAccent)
+                    when {
+                        state.live.localAudioLoaded -> StatusPill("LOCAL", OloSuccess)
+                        state.live.usingDemoTrack -> StatusPill("SAMPLE", OloYellow)
+                        else -> StatusPill("LRCLIB", OloAccent)
+                    }
                 },
             ) {
                 Text(
@@ -175,7 +201,7 @@ fun LiveScreen(state: OloUiState, vm: OloViewModel) {
                         icon = if (state.live.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                     )
                     TactileButton(
-                        "Demo track",
+                        "Sample track",
                         vm::useDemoTrack,
                         modifier = Modifier.weight(1f),
                         filled = false,
@@ -199,6 +225,90 @@ fun LiveScreen(state: OloUiState, vm: OloViewModel) {
                             modifier = Modifier.weight(1f),
                         )
                     }
+                }
+                Spacer(Modifier.height(8.dp))
+                ToggleRow(
+                    "Lyric flash",
+                    state.live.lyricFlashEnabled,
+                    vm::setLyricFlashEnabled,
+                    subtitle = "Screen-invert flash on high-energy lines",
+                )
+            }
+        }
+
+        item {
+            SectionCard(
+                title = "Phone audio",
+                subtitle = "Local file • lyrics and rhythm bars stream to OLO",
+                trailing = {
+                    StatusPill(
+                        if (state.live.localAudioLoaded) "LOADED" else "IDLE",
+                        if (state.live.localAudioLoaded) OloSuccess else OloSecondaryDim,
+                    )
+                },
+            ) {
+                if (!state.live.localAudioLoaded) {
+                    Text(
+                        "Pick any MP3, M4A or WAV stored on this phone. OLO opens it " +
+                            "through the system file picker, so no storage permission is needed.",
+                        color = OloSecondary,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TactileButton(
+                        "Open Audio File",
+                        { audioLauncher.launch(arrayOf("audio/*")) },
+                        modifier = Modifier.fillMaxWidth(),
+                        icon = Icons.Outlined.LibraryMusic,
+                    )
+                } else {
+                    Text(
+                        state.live.trackTitle,
+                        color = OloWhite,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "${state.live.trackArtist} • ${state.live.localAudioName}",
+                        color = OloSecondary,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(7.dp))
+                    LabeledSlider(
+                        label = "Seek",
+                        valueText = "${formatTimeMs(state.live.positionMs)} / ${formatTimeMs(state.live.durationMs)}",
+                        value = state.live.positionMs.toFloat(),
+                        range = 0f..state.live.durationMs.coerceAtLeast(1L).toFloat(),
+                        onValueChange = { vm.seekTo(it.toLong()) },
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TactileButton(
+                            if (state.live.isPlaying) "Pause" else "Play",
+                            vm::togglePlayback,
+                            modifier = Modifier.weight(1f),
+                            icon = if (state.live.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                        )
+                        TactileButton(
+                            "Change file",
+                            { audioLauncher.launch(arrayOf("audio/*")) },
+                            modifier = Modifier.weight(1f),
+                            filled = false,
+                            icon = Icons.Outlined.LibraryMusic,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    TactileButton(
+                        "Stop and close",
+                        vm::closeLocalAudio,
+                        modifier = Modifier.fillMaxWidth(),
+                        filled = false,
+                        icon = Icons.Outlined.Stop,
+                    )
                 }
             }
         }
@@ -360,7 +470,7 @@ fun LiveScreen(state: OloUiState, vm: OloViewModel) {
                 },
             ) {
                 InfoLine("Target", "${state.connection.ip}:4210")
-                InfoLine("Mode", if (state.demoMode) "Simulated ESP-12" else "Real hardware", if (state.demoMode) OloYellow else OloAccent)
+                InfoLine("Mode", "Real hardware", OloAccent)
                 InfoLine("Transport", "UDP • 25 FPS cap • 1,025 bytes")
                 ToggleRow(
                     "Keep cast alive",

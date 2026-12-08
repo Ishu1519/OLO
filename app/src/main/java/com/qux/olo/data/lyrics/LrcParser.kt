@@ -1,5 +1,7 @@
 package com.qux.olo.data.lyrics
 
+import com.qux.olo.core.lyrics.LyricTransliterator
+
 data class LyricLine(
     val timeMs: Long,
     val text: String,
@@ -11,7 +13,7 @@ data class LyricsTrack(
     val durationMs: Long,
     val lines: List<LyricLine>,
     val synced: Boolean = true,
-    val source: String = "demo",
+    val source: String = "offline",
 ) {
     fun lineIndexAt(positionMs: Long): Int {
         if (lines.isEmpty()) return -1
@@ -51,7 +53,7 @@ object LrcParser {
         lrc.lineSequence().forEach { raw ->
             val tags = TAG.findAll(raw).toList()
             if (tags.isEmpty()) return@forEach
-            val text = raw.substring(tags.last().range.last + 1).trim()
+            val text = LyricTransliterator.toOledAscii(raw.substring(tags.last().range.last + 1).trim())
             if (text.isEmpty()) return@forEach
             for (tag in tags) {
                 val minutes = tag.groupValues[1].toLongOrNull() ?: return@forEach
@@ -94,7 +96,7 @@ object DemoTrack {
             LyricLine(38_500L, "We'll be glowing through the night"),
         ),
         synced = true,
-        source = "demo",
+        source = "offline",
     )
 
     val lrc: String = """

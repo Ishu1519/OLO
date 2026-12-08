@@ -1,7 +1,7 @@
 package com.qux.olo.core.oled
 
 /**
- * Compact 16-byte modular face layout. The ESP-12 stores this as /layout.bin.
+ * Compact 16-byte modular face layout. OLO stores this as /layout.bin.
  *
  * [0..1] magic "QX", [2] version, [3] flags, [4] font id, [5] timer minutes,
  * [6] tint id, [7] contrast, [8] weather icon, [9..15] reserved.

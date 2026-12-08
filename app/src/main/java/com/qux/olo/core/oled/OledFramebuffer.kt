@@ -9,7 +9,7 @@ import kotlin.math.min
  *
  * The in-memory representation is a BooleanArray (row-major, 8,192 pixels). The
  * SSD1306 wire format is the exact 1,024-byte vertical page layout used by the
- * ESP-12 firmware: index = x + (y / 8) * 128, bit = y % 8.
+ * OLO firmware: index = x + (y / 8) * 128, bit = y % 8.
  */
 class OledFramebuffer(
     val width: Int = WIDTH,

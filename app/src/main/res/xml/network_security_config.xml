@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
     <!--
-    Play Store safe: cleartext HTTP is allowed ONLY for the ESP-12 access point
+    Play Store safe: cleartext HTTP is allowed ONLY for the OLO access point
     (192.168.4.1) and the local LAN range the OLO wearable uses. Every other
     connection (LRCLIB, Open-Meteo, etc.) must use HTTPS.
     -->
@@ -13,7 +13,7 @@
         </trust-anchors>
     </domain-config>
 
-    <!-- Local LAN discovery for the OLO ESP-12 when it is on a home router. -->
+    <!-- Local LAN discovery for OLO when it is on a home router. -->
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">olo.local</domain>
         <trust-anchors>

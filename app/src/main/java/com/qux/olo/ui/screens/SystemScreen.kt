@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -92,8 +93,8 @@ fun SystemScreen(state: OloUiState, vm: OloViewModel) {
                     )
                 }
                 StatusPill(
-                    if (state.demoMode) "SIMULATED" else "HARDWARE",
-                    if (state.demoMode) OloYellow else OloAccent,
+                    "HARDWARE",
+                    OloAccent,
                 )
             }
         }
@@ -101,7 +102,7 @@ fun SystemScreen(state: OloUiState, vm: OloViewModel) {
         item {
             SectionCard(
                 title = "Device link",
-                subtitle = "Switch between Preview Mode and a real ESP-12",
+                subtitle = "Wi-Fi link to your OLO",
                 trailing = {
                     StatusPill(
                         if (state.connection.connected) "CONNECTED" else "OFFLINE",
@@ -109,20 +110,12 @@ fun SystemScreen(state: OloUiState, vm: OloViewModel) {
                     )
                 },
             ) {
-                ToggleRow(
-                    "Demo Mode",
-                    state.demoMode,
-                    vm::setDemoMode,
-                    subtitle = "On: preview without hardware. Off: connect over Wi-Fi.",
-                    icon = Icons.Outlined.Memory,
-                )
-                Spacer(Modifier.height(5.dp))
                 OutlinedTextField(
                     value = state.system.ip,
                     onValueChange = vm::setIp,
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("ESP-12 IP address", fontSize = 10.sp) },
+                    label = { Text("OLO IP address", fontSize = 10.sp) },
                     leadingIcon = { Icon(Icons.Outlined.Wifi, null, tint = OloSecondary) },
                     shape = RoundedCornerShape(9.dp),
                 )
@@ -149,7 +142,7 @@ fun SystemScreen(state: OloUiState, vm: OloViewModel) {
                 }
                 Spacer(Modifier.height(7.dp))
                 Text(
-                    "Hardware mode: first join the ESP-12 Wi-Fi network (SSID ${state.system.ssid}, " +
+                    "Hardware mode: first join the OLO Wi-Fi network (SSID ${state.system.ssid}, " +
                         "password shown above) from Android Wi-Fi settings, then return and tap Connect. " +
                         "The IP, SSID and password fields are informational.",
                     color = OloSecondaryDim,
@@ -209,6 +202,14 @@ fun SystemScreen(state: OloUiState, vm: OloViewModel) {
                 if (state.connection.error != null) {
                     DangerText(state.connection.error ?: "")
                 }
+                Spacer(Modifier.height(8.dp))
+                ToggleRow(
+                    "Device Sound Effects",
+                    state.system.soundEffects,
+                    vm::setSoundEffects,
+                    subtitle = "8-bit chimes for button taps, shakes, Emo moods and games",
+                    icon = Icons.Outlined.VolumeUp,
+                )
             }
         }
 
@@ -245,8 +246,8 @@ fun SystemScreen(state: OloUiState, vm: OloViewModel) {
                         filled = false,
                     )
                     TactileButton(
-                        "Restore demos",
-                        vm::restoreDemoAnimations,
+                        "Restore animation",
+                        vm::restoreSampleAnimations,
                         modifier = Modifier.weight(1f),
                         icon = Icons.Outlined.RestartAlt,
                         filled = false,
@@ -335,7 +336,7 @@ fun SystemScreen(state: OloUiState, vm: OloViewModel) {
                     InfoLine("Size", formatBytes(state.system.otaFileSize.toLong()))
                 } else {
                     Text(
-                        "No .bin selected. Flashing will use a generated 96 KB demo image so the full progress path stays testable.",
+                        "No .bin selected. Choose an OLO firmware .bin to enable OTA.",
                         color = OloSecondary,
                         fontSize = 10.sp,
                         lineHeight = 14.sp,
@@ -406,9 +407,11 @@ fun SystemScreen(state: OloUiState, vm: OloViewModel) {
                 InfoLine("Animation", "POST /upload?name=… • QX header")
                 InfoLine("Sync", "POST /sync • epoch/tz/temp/icon/steps/batt/chg")
                 InfoLine("Status", "GET /status • JSON or CSV")
+                InfoLine("Config", "GET/POST /config • persistent /config.bin")
+                InfoLine("Scores", "GET /scores • POST /launch_game?id=0..4")
                 Spacer(Modifier.height(5.dp))
                 Text(
-                    "OLO by QuX Labs • firmware 1.4.2 / 2.0.1 demo image",
+                    "OLO by QuX Labs • firmware 2.0.0",
                     color = OloSecondaryDim,
                     fontSize = 9.sp,
                     letterSpacing = 0.5.sp,

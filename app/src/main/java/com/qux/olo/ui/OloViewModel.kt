@@ -2,9 +2,12 @@ package com.qux.olo.ui
 
 import android.app.Application
 import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -22,14 +25,21 @@ import com.qux.olo.core.oled.PixelFontSize
 import com.qux.olo.core.oled.PixelIcon
 import com.qux.olo.core.oled.PixelIcons
 import com.qux.olo.core.oled.StudioSamples
+import com.qux.olo.core.model.HardwareTelemetry
+import com.qux.olo.core.model.OloConfig
+import com.qux.olo.core.model.OloGameScores
+import com.qux.olo.core.lyrics.LyricTransliterator
 import com.qux.olo.data.AnimStore
 import com.qux.olo.data.BatteryAndStepProvider
-import com.qux.olo.data.Esp12OloRepository
+import com.qux.olo.data.OloLinkRepository
 import com.qux.olo.data.MirroredNotification
 import com.qux.olo.data.OloHardwareRepository
 import com.qux.olo.data.SavedAnimation
-import com.qux.olo.data.SimulatedOloRepository
 import com.qux.olo.data.SyncPayload
+import com.qux.olo.data.audio.AudioPlayerManager
+import com.qux.olo.data.audio.LocalAudioState
+import com.qux.olo.data.audio.OloSound
+import com.qux.olo.data.audio.OloSoundEngine
 import com.qux.olo.data.network.NetworkRouter
 import com.qux.olo.data.network.OloCastBus
 import com.qux.olo.data.lyrics.DemoTrack
@@ -38,6 +48,7 @@ import com.qux.olo.data.lyrics.LrclibTrack
 import com.qux.olo.data.lyrics.LyricsTrack
 import com.qux.olo.data.notifications.NotificationAccess
 import com.qux.olo.data.notifications.NotificationBus
+import com.qux.olo.data.notifications.OloNotificationListener
 import com.qux.olo.data.service.OloCastService
 import com.qux.olo.ui.OloScreen
 import com.qux.olo.ui.OloUiState
@@ -82,20 +93,21 @@ import kotlinx.coroutines.withContext
 import java.util.TimeZone
 
 /**
- * Single source of truth for both the simulated ESP-12 and real hardware.
+ * Single source of truth for the OLO hardware link.
  *
  * The 30 FPS OLED stream is kept in its own [oledFrame] StateFlow so a new frame
  * never recomposes the whole screen tree. UI state changes only when a control,
  * sensor or network event actually changes something.
  */
 class OloViewModel(application: Application) : AndroidViewModel(application) {
-    private val simulated = SimulatedOloRepository()
     private val networkRouter = NetworkRouter(application)
-    private val real = Esp12OloRepository(application, networkRouter)
-    private var repository: OloHardwareRepository = simulated
+    private val real = OloLinkRepository(application, networkRouter)
+    private val repository: OloHardwareRepository = real
 
     private val batteryProvider = BatteryAndStepProvider(application)
     private val animStore = AnimStore(application)
+    private val audioPlayer = AudioPlayerManager(application)
+    private val soundEngine = OloSoundEngine(application)
     private val lrclib = LrclibClient(
         internetClientProvider = { networkRouter.internetClient() },
         cacheDir = java.io.File(application.cacheDir, "lrc"),
@@ -129,6 +141,35 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 24)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
+    // ---- v2.0.0 hardware contract (see collab/SYNC_BOARD.md §1) ----
+    private val _config = MutableStateFlow(OloConfig())
+    val config: StateFlow<OloConfig> = _config.asStateFlow()
+
+    private val _liveButtonPressed = MutableStateFlow(false)
+    val liveButtonPressed: StateFlow<Boolean> = _liveButtonPressed.asStateFlow()
+
+    private val _lastButtonGesture = MutableStateFlow("")
+    val lastButtonGesture: StateFlow<String> = _lastButtonGesture.asStateFlow()
+
+    private val _liveShakeLevel = MutableStateFlow(0)
+    val liveShakeLevel: StateFlow<Int> = _liveShakeLevel.asStateFlow()
+
+    private val _gameScores = MutableStateFlow(OloGameScores())
+    val gameScores: StateFlow<OloGameScores> = _gameScores.asStateFlow()
+
+    /** Built-in local audio player (phone speaker / Bluetooth). */
+    val localAudio: StateFlow<LocalAudioState> = audioPlayer.state
+
+    private var localAudioActive = false
+    private var activeGameOnDevice = -1
+    private var audioRestored = false
+
+    private var calibrationRequested = false
+    private var calibrationFirstClickElapsed = -1L
+    private var calibrationJob: Job? = null
+    private var activeCallRingingUntil = 0L
+    private var deviceWasConnected = false
+
     init {
         observeConnections()
         observeNotifications()
@@ -142,6 +183,13 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { sensorLoop() }
         viewModelScope.launch { playbackLoop() }
         viewModelScope.launch { observeMusicSession() }
+        viewModelScope.launch { observeHardwareTelemetry() }
+        viewModelScope.launch { observeLocalAudio() }
+        viewModelScope.launch { restoreLocalAudio() }
+        val prefs = application.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+        val soundOn = prefs.getBoolean(KEY_SOUND_EFFECTS, true)
+        soundEngine.enabled = soundOn
+        _uiState.update { it.copy(system = it.system.copy(soundEffects = soundOn)) }
         refreshNotificationAccess()
     }
 
@@ -150,6 +198,11 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
     /** Reads the live MediaSession (YT Music / Spotify / Apple Music / local). */
     private suspend fun observeMusicSession() {
         while (currentCoroutineContext().isActive) {
+            // The built-in player owns the Live tab while a local file is loaded.
+            if (localAudioActive) {
+                delay(250L)
+                continue
+            }
             val np = com.qux.olo.data.notifications.OloNotificationListener.activeTracker?.nowPlaying?.value
             if (np != null && !np.isEmpty) {
                 val cleanTitle = com.qux.olo.data.notifications.MusicSessionTracker.cleanTitle(np.trackTitle)
@@ -157,8 +210,8 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         live = it.live.copy(
-                            trackTitle = cleanTitle,
-                            trackArtist = cleanArtist,
+                            trackTitle = com.qux.olo.data.notifications.MusicSessionTracker.displayTitle(cleanTitle),
+                            trackArtist = com.qux.olo.data.notifications.MusicSessionTracker.displayArtist(cleanArtist),
                             durationMs = if (np.durationMs > 0) np.durationMs else it.live.durationMs,
                             positionMs = np.positionMs.coerceAtLeast(0),
                             isPlaying = np.isPlaying,
@@ -249,49 +302,11 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
         refreshNotificationAccess()
         refreshStepPermission()
         batteryProvider.refreshBattery()
-        if (_uiState.value.demoMode) {
-            viewModelScope.launch { refreshStorage() }
-        }
     }
 
     // ---------------------------------------------------------------------
     // Connection, sync and storage
     // ---------------------------------------------------------------------
-
-    fun setDemoMode(enabled: Boolean) {
-        touch()
-        if (_uiState.value.demoMode == enabled) return
-        repository.stopStreaming()
-        repository = if (enabled) simulated else real
-        wasStreaming = false
-        _uiState.update {
-            it.copy(
-                demoMode = enabled,
-                connection = repository.connection.value,
-                isCasting = false,
-                studio = it.studio.copy(isCasting = false),
-            )
-        }
-        viewModelScope.launch {
-            if (enabled) {
-                simulated.connect("192.168.4.1", "OLO-ESP12", "olo12345")
-                refreshStorage()
-                emit("Demo ESP-12 online at 192.168.4.1")
-            } else {
-                // NetworkRouter's 2s probe auto-detects the ESP AP as soon as
-                // the phone joins it; no manual IP entry is required.
-                val system = _uiState.value.system
-                val result = real.connect(system.ip, system.ssid, system.password)
-                result.fold(
-                    onSuccess = {
-                        refreshStatus()
-                        emit("Connected to OLO at ${system.ip}")
-                    },
-                    onFailure = { emit("Hardware offline: ${it.message ?: "check Wi-Fi / IP"}") },
-                )
-            }
-        }
-    }
 
     fun connectToDevice(
         ip: String = _uiState.value.system.ip,
@@ -351,11 +366,6 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshStatus() {
         touch()
         viewModelScope.launch {
-            if (_uiState.value.demoMode) {
-                refreshStorage()
-                emit("Demo status refreshed")
-                return@launch
-            }
             repository.fetchStatus().fold(
                 onSuccess = { status ->
                     val used = (status.totalBytes - status.freeBytes).coerceAtLeast(0)
@@ -372,6 +382,84 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
                     emit("Device status: ${status.activeFace} • ${status.files.size} files")
                 },
                 onFailure = { emit("Status failed: ${it.message ?: "device unreachable"}") },
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // v2.0.0 device config, hardware telemetry and offline games
+    // ---------------------------------------------------------------------
+
+    fun refreshConfig() {
+        viewModelScope.launch {
+            repository.fetchConfig()
+                .onSuccess { _config.value = it.sanitized() }
+                .onFailure { emit("Config read failed: ${it.message ?: "device unreachable"}") }
+        }
+    }
+
+    /** Persists timing/action/shake settings on OLO's `/config.bin`. */
+    fun updateConfig(config: OloConfig) {
+        touch()
+        val clean = config.sanitized()
+        _config.value = clean
+        viewModelScope.launch {
+            repository.pushConfig(clean).fold(
+                onSuccess = { emit("Device config saved") },
+                onFailure = { emit("Config save failed: ${it.message ?: "device unreachable"}") },
+            )
+        }
+    }
+
+    /** Two natural taps calibrate the multi-click window (180..600 ms). */
+    fun startButtonCalibration() {
+        touch()
+        calibrationRequested = true
+        calibrationFirstClickElapsed = -1L
+        _lastButtonGesture.value = "calibrating"
+        emit("Tap the OLO button twice at your natural pace")
+        calibrationJob?.cancel()
+        calibrationJob = viewModelScope.launch {
+            delay(8_000)
+            if (calibrationRequested) {
+                calibrationRequested = false
+                _lastButtonGesture.value = ""
+                emit("Calibration timed out")
+            }
+        }
+    }
+
+    fun applyCalibratedTiming(clickWindowMs: Int) {
+        touch()
+        val clean = _config.value.copy(clickWindowMs = clickWindowMs).sanitized()
+        _config.value = clean
+        viewModelScope.launch {
+            repository.pushConfig(clean).fold(
+                onSuccess = { emit("Click window calibrated to ${clean.clickWindowMs} ms") },
+                onFailure = { emit("Calibration save failed: ${it.message ?: "device unreachable"}") },
+            )
+        }
+    }
+
+    fun refreshScores() {
+        viewModelScope.launch {
+            repository.fetchScores().onSuccess { scores ->
+                _gameScores.value = scores
+                _uiState.update { it.copy(gameScores = scores) }
+            }
+        }
+    }
+
+    fun launchGameOnOlo(gameId: Int) {
+        touch()
+        val id = gameId.coerceIn(0, 4)
+        viewModelScope.launch {
+            repository.launchGame(id).fold(
+                onSuccess = {
+                    activeGameOnDevice = id
+                    emit("${OloGameScores.GAME_NAMES[id]} launched on OLO")
+                },
+                onFailure = { emit("Launch failed: ${it.message ?: "device unreachable"}") },
             )
         }
     }
@@ -398,12 +486,12 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun restoreDemoAnimations() {
+    fun restoreSampleAnimations() {
         touch()
         viewModelScope.launch {
-            val animations = animStore.restoreDemos()
+            val animations = animStore.restoreSamples()
             publishStorage(animations)
-            emit("Cyber Grid, Pixel Pet and Audio Pulse restored")
+            emit("Animation pack restored")
         }
     }
 
@@ -915,8 +1003,8 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setStudioCasting(enabled: Boolean) {
         touch()
-        if (enabled && !_uiState.value.demoMode && !_uiState.value.connection.connected) {
-            emit("Connect to the ESP-12 before casting")
+        if (enabled && !_uiState.value.connection.connected) {
+            emit("Connect to OLO before casting")
             return
         }
         _uiState.update {
@@ -937,11 +1025,19 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
 
     fun togglePlayback() {
         touch()
+        if (localAudioActive) {
+            audioPlayer.toggle()
+            return
+        }
         _uiState.update { it.copy(live = it.live.copy(isPlaying = !it.live.isPlaying)) }
     }
 
     fun seekTo(positionMs: Long) {
         touch()
+        if (localAudioActive) {
+            audioPlayer.seekTo(positionMs)
+            return
+        }
         _uiState.update {
             val duration = it.live.durationMs.coerceAtLeast(1)
             it.copy(live = it.live.copy(positionMs = positionMs.coerceIn(0, duration)))
@@ -951,6 +1047,11 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
     fun setLyricFont(font: LyricFontStyle) {
         touch()
         _uiState.update { it.copy(live = it.live.copy(lyricFont = font)) }
+    }
+
+    fun setLyricFlashEnabled(enabled: Boolean) {
+        touch()
+        _uiState.update { it.copy(live = it.live.copy(lyricFlashEnabled = enabled)) }
     }
 
     fun setSearchQuery(query: String) {
@@ -1031,6 +1132,8 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
 
     fun useDemoTrack() {
         touch()
+        audioPlayer.close()
+        localAudioActive = false
         _currentTrack.value = DemoTrack.track
         _uiState.update {
             it.copy(
@@ -1041,7 +1144,99 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
                     positionMs = 0,
                     isPlaying = true,
                     usingDemoTrack = true,
+                    localAudioLoaded = false,
+                    localAudioName = "",
                     searchResults = emptyList(),
+                    searchError = null,
+                )
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Built-in local audio player (phone speaker / Bluetooth)
+    // ---------------------------------------------------------------------
+
+    /** Opens a SAF-picked local file, plays it and streams its lyrics to OLO. */
+    fun openAudioFile(uri: Uri) {
+        touch()
+        viewModelScope.launch {
+            audioPlayer.open(uri).fold(
+                onSuccess = { audio ->
+                    applyLocalAudio(audio)
+                    fetchLiveLyrics(audio.title, audio.artist, audio.durationMs)
+                    audioPlayer.play()
+                    emit("Loaded ${audio.fileName}")
+                },
+                onFailure = { emit("Audio open failed: ${it.message ?: "unsupported file"}") },
+            )
+        }
+    }
+
+    /** Stops playback and returns the Live tab to its demo track. */
+    fun closeLocalAudio() {
+        touch()
+        audioPlayer.close()
+        localAudioActive = false
+        useDemoTrack()
+    }
+
+    /** Device sound effects (button, shake, Emo, games) on/off. */
+    fun setSoundEffects(enabled: Boolean) {
+        touch()
+        soundEngine.enabled = enabled
+        _uiState.update { it.copy(system = it.system.copy(soundEffects = enabled)) }
+        getApplication<Application>()
+            .getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SOUND_EFFECTS, enabled)
+            .apply()
+        if (enabled) soundEngine.play(OloSound.CLICK)
+    }
+
+    private fun playSfx(sound: OloSound) {
+        if (_uiState.value.system.soundEffects) soundEngine.play(sound)
+    }
+
+    private suspend fun observeLocalAudio() {
+        audioPlayer.state.collect { audio ->
+            if (!audio.loaded) return@collect
+            localAudioActive = true
+            _uiState.update {
+                it.copy(
+                    live = it.live.copy(
+                        positionMs = audio.positionMs,
+                        durationMs = audio.durationMs.coerceAtLeast(1L),
+                        isPlaying = audio.isPlaying,
+                        usingDemoTrack = false,
+                        localAudioLoaded = true,
+                        localAudioName = audio.fileName,
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun restoreLocalAudio() {
+        if (audioRestored) return
+        audioRestored = true
+        audioPlayer.restoreLast()?.onSuccess { audio -> applyLocalAudio(audio) }
+    }
+
+    private fun applyLocalAudio(audio: LocalAudioState) {
+        localAudioActive = true
+        lastTrackKey = "local|${audio.title}|${audio.artist}".lowercase()
+        _uiState.update {
+            it.copy(
+                live = it.live.copy(
+                    trackTitle = LyricTransliterator.toOledAscii(audio.title).ifBlank { "Local audio" },
+                    trackArtist = LyricTransliterator.toOledAscii(audio.artist).ifBlank { "Phone audio" },
+                    durationMs = audio.durationMs.coerceAtLeast(1L),
+                    positionMs = audio.positionMs,
+                    isPlaying = audio.isPlaying,
+                    usingDemoTrack = false,
+                    localAudioLoaded = true,
+                    localAudioName = audio.fileName,
                     searchError = null,
                 )
             )
@@ -1084,8 +1279,8 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleCasting() {
         touch()
         val state = _uiState.value
-        if (!state.isCasting && !state.demoMode && !state.connection.connected) {
-            emit("Connect to the ESP-12 before going live")
+        if (!state.isCasting && !state.connection.connected) {
+            emit("Connect to OLO before going live")
             return
         }
         val enabling = !state.isCasting
@@ -1100,11 +1295,9 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
             wasStreaming = false
             emit("Live UDP cast stopped")
         } else {
-            if (!state.demoMode) {
-                OloCastBus.networkRouter = networkRouter
-                OloCastBus.start()
-            }
-            emit(if (state.demoMode) "Simulated Direct Link live cast started" else "Live Direct Link cast started")
+            OloCastBus.networkRouter = networkRouter
+            OloCastBus.start()
+            emit("Live Direct Link cast started")
         }
     }
 
@@ -1116,7 +1309,6 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
             val intent = Intent(context, OloCastService::class.java).apply {
                 action = OloCastService.ACTION_START
                 putExtra(OloCastService.EXTRA_IP, _uiState.value.system.ip)
-                putExtra(OloCastService.EXTRA_DEMO, _uiState.value.demoMode)
             }
             ContextCompat.startForegroundService(context, intent)
             emit("Foreground cast service enabled")
@@ -1230,11 +1422,11 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
 
     fun flashFirmware() {
         touch()
-        val state = _uiState.value
-        if (!state.system.otaReady && state.system.otaFileName == null) {
-            emit("Choose a firmware .bin first, or run the demo image")
+        val bytes = firmwareBytes
+        if (bytes == null || bytes.isEmpty()) {
+            emit("Choose a firmware .bin first")
+            return
         }
-        val bytes = firmwareBytes ?: demoFirmware()
         firmwareBytes = null
         _uiState.update {
             it.copy(
@@ -1264,7 +1456,7 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             system = it.system.copy(
                                 otaProgress = null,
-                                otaStatus = "Complete • reboot the ESP-12",
+                                otaStatus = "Complete • reboot OLO",
                                 otaFileName = null,
                                 otaFileSize = 0,
                                 otaReady = false,
@@ -1295,13 +1487,15 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun observeConnections() {
         viewModelScope.launch {
-            simulated.connection.collect { connection ->
-                _uiState.update { if (it.demoMode) it.copy(connection = connection) else it }
-            }
-        }
-        viewModelScope.launch {
             real.connection.collect { connection ->
-                _uiState.update { if (!it.demoMode) it.copy(connection = connection) else it }
+                _uiState.update { it.copy(connection = connection) }
+                if (connection.connected && !deviceWasConnected) {
+                    deviceWasConnected = true
+                    refreshConfig()
+                    refreshScores()
+                } else if (!connection.connected) {
+                    deviceWasConnected = false
+                }
             }
         }
     }
@@ -1309,6 +1503,9 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeNotifications() {
         viewModelScope.launch {
             NotificationBus.events.collect { notification ->
+                if (notification.app == com.qux.olo.data.AppKind.CALLS) {
+                    activeCallRingingUntil = SystemClock.elapsedRealtime() + 30_000
+                }
                 val live = _uiState.value.live
                 val enabled = notification.isTest || when (notification.app) {
                     com.qux.olo.data.AppKind.WHATSAPP -> live.mirrorWhatsApp
@@ -1331,6 +1528,159 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // v2.0.0 hardware telemetry -> Connected Mode actions
+    // ---------------------------------------------------------------------
+
+    private suspend fun observeHardwareTelemetry() {
+        networkRouter.telemetry.collect { telemetry ->
+            if (telemetry.event == HardwareTelemetry.EVENT_SHAKE) {
+                _liveShakeLevel.value = telemetry.shakeLevel
+                playSfx(if (telemetry.shakeLevel >= 3) OloSound.EMO_DIZZY else OloSound.SHAKE)
+                val level = telemetry.shakeLevel
+                viewModelScope.launch {
+                    delay(700)
+                    if (_liveShakeLevel.value == level) _liveShakeLevel.value = 0
+                }
+            } else {
+                handleButtonTelemetry(telemetry)
+            }
+        }
+    }
+
+    private fun handleButtonTelemetry(telemetry: HardwareTelemetry) {
+        when (telemetry.event) {
+            HardwareTelemetry.EVENT_BOOT -> return
+            HardwareTelemetry.EVENT_GAME -> {
+                handleGameTelemetry(telemetry)
+                return
+            }
+            HardwareTelemetry.EVENT_EMO -> {
+                handleEmoTelemetry(telemetry)
+                return
+            }
+        }
+
+        _liveButtonPressed.value = true
+        viewModelScope.launch {
+            delay(180)
+            _liveButtonPressed.value = false
+        }
+        _lastButtonGesture.value = telemetry.gesture.label
+
+        when {
+            telemetry.event == HardwareTelemetry.EVENT_HOLD -> playSfx(OloSound.HOLD)
+            telemetry.event == HardwareTelemetry.EVENT_OTA -> playSfx(OloSound.OTA)
+            // A running game already reports its own jump/score sounds.
+            activeGameOnDevice >= 0 -> Unit
+            telemetry.clickCount >= 2 -> playSfx(OloSound.DOUBLE_CLICK)
+            else -> playSfx(OloSound.CLICK)
+        }
+
+        if (telemetry.event == HardwareTelemetry.EVENT_OTA) {
+            emit("OLO entered Developer OTA Mode")
+            return
+        }
+
+        if (calibrationRequested && telemetry.event == HardwareTelemetry.EVENT_CLICK) {
+            val now = SystemClock.elapsedRealtime()
+            if (calibrationFirstClickElapsed < 0L) {
+                calibrationFirstClickElapsed = now
+                emit("First tap captured - tap once more")
+            } else {
+                val measured = (now - calibrationFirstClickElapsed).toInt()
+                calibrationRequested = false
+                calibrationFirstClickElapsed = -1L
+                calibrationJob?.cancel()
+                applyCalibratedTiming(measured)
+            }
+            return
+        }
+
+        if (telemetry.event != HardwareTelemetry.EVENT_CLICK) return
+
+        // autoCallButton: while a call is ringing, 1x answers and 2x declines.
+        if (_config.value.autoCallButton && SystemClock.elapsedRealtime() < activeCallRingingUntil) {
+            when (telemetry.clickCount) {
+                1 -> if (OloNotificationListener.answerCall()) {
+                    emit("Call answered from OLO")
+                    return
+                }
+                2 -> if (OloNotificationListener.declineCall()) {
+                    emit("Call declined from OLO")
+                    return
+                }
+            }
+        }
+
+        val action = _config.value.onlineActions.getOrNull(telemetry.actionIndex) ?: 0
+        dispatchOnlineAction(action)
+    }
+
+    private fun handleGameTelemetry(telemetry: HardwareTelemetry) {
+        when (telemetry.gameEvent) {
+            HardwareTelemetry.GAME_START -> {
+                activeGameOnDevice = telemetry.gameId
+                playSfx(OloSound.GAME_START)
+            }
+            HardwareTelemetry.GAME_ACTION -> playSfx(OloSound.GAME_JUMP)
+            HardwareTelemetry.GAME_SCORE -> playSfx(OloSound.GAME_SCORE)
+            HardwareTelemetry.GAME_OVER -> playSfx(OloSound.GAME_OVER)
+            HardwareTelemetry.GAME_EXIT -> activeGameOnDevice = -1
+        }
+    }
+
+    private fun handleEmoTelemetry(telemetry: HardwareTelemetry) {
+        when (telemetry.emoMood) {
+            1 -> playSfx(OloSound.EMO_HAPPY)
+            2 -> playSfx(OloSound.SHAKE)
+            3 -> playSfx(OloSound.EMO_DIZZY)
+        }
+    }
+
+    private fun dispatchOnlineAction(action: Int) {
+        when (action) {
+            1 -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            2 -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+            3 -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            4 -> if (!OloNotificationListener.answerCall()) emit("No ringing call to answer")
+            5 -> if (!OloNotificationListener.declineCall()) emit("No ringing call to decline")
+            6 -> triggerCameraShutter()
+            7 -> {
+                _uiState.update {
+                    it.copy(overlay = null, live = it.live.copy(lastNotification = "Alert dismissed"))
+                }
+                emit("Alert dismissed")
+            }
+        }
+    }
+
+    private fun dispatchMediaKey(keyCode: Int) {
+        runCatching {
+            val audio = getApplication<Application>().getSystemService(AudioManager::class.java)
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        }.onFailure { emit("Media control unavailable") }
+    }
+
+    private fun triggerCameraShutter() {
+        val context = getApplication<Application>()
+        runCatching {
+            val audio = context.getSystemService(AudioManager::class.java)
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CAMERA))
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CAMERA))
+        }.onFailure {
+            // Fall back to opening the system camera (Play-safe, no CAMERA permission).
+            runCatching {
+                context.startActivity(
+                    Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+        emit("Camera shutter")
     }
 
     private suspend fun renderLoop() {
@@ -1461,6 +1811,7 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
         while (currentCoroutineContext().isActive) {
             delay(250L)
             val state = _uiState.value
+            if (localAudioActive) continue
             if (!state.live.isPlaying) continue
             // When a real MediaSession feeds positions, don't double-advance.
             if (!state.live.usingDemoTrack) continue
@@ -1581,13 +1932,6 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.getOrNull()
 
-    private fun demoFirmware(): ByteArray {
-        val data = ByteArray(96 * 1024)
-        "OLO-FW".encodeToByteArray().copyInto(data)
-        for (i in 8 until data.size) data[i] = ((i * 31) xor (i shr 3)).toByte()
-        return data
-    }
-
     private fun emit(message: String) {
         _events.tryEmit(message)
     }
@@ -1601,7 +1945,14 @@ class OloViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         batteryProvider.close()
+        audioPlayer.close()
+        soundEngine.close()
         networkRouter.onDestroy()
         super.onCleared()
+    }
+
+    private companion object {
+        const val PREFS = "olo_settings"
+        const val KEY_SOUND_EFFECTS = "device_sound_effects"
     }
 }

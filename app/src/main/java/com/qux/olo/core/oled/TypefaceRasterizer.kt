@@ -23,6 +23,7 @@ object TypefaceRasterizer {
         threshold: Int = 128,
         invert: Boolean = false,
         maxLines: Int = 2,
+        centerY: Float = ImageConverter.HEIGHT / 2f,
     ): BooleanArray {
         val bitmap = Bitmap.createBitmap(ImageConverter.WIDTH, ImageConverter.HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -39,7 +40,7 @@ object TypefaceRasterizer {
         val lines = wrap(paint, text, 118f, maxLines)
         val metrics = paint.fontMetrics
         val lineHeight = metrics.descent - metrics.ascent + 2f
-        var baseline = (ImageConverter.HEIGHT - lineHeight * lines.size) / 2f - metrics.ascent
+        var baseline = centerY - (lineHeight * lines.size) / 2f - metrics.ascent
         for (line in lines) {
             canvas.drawText(line, ImageConverter.WIDTH / 2f, baseline, paint)
             baseline += lineHeight
@@ -65,8 +66,9 @@ object TypefaceRasterizer {
         threshold: Int = 128,
         invert: Boolean = false,
         maxLines: Int = 2,
+        centerY: Float = ImageConverter.HEIGHT / 2f,
     ) {
-        render(text, typeface, textSizePx, threshold, invert, maxLines).copyInto(fb.pixels)
+        render(text, typeface, textSizePx, threshold, invert, maxLines, centerY).copyInto(fb.pixels)
     }
 
     private fun wrap(paint: Paint, text: String, maxWidth: Float, maxLines: Int): List<String> {

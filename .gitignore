@@ -37,6 +37,7 @@ collab/
 AGENTS.md
 
 # Temporary QA screenshots / captures
+temp/
 *.tmp.png
 screenshot_*.png
 tmp_*.png

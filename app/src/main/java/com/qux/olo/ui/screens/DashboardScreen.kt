@@ -19,13 +19,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryFull
 import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DirectionsRun
 import androidx.compose.material.icons.outlined.DirectionsWalk
+import androidx.compose.material.icons.outlined.Games
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Tune
@@ -41,6 +46,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qux.olo.core.model.OloGameScores
 import com.qux.olo.data.SavedAnimation
 import com.qux.olo.ui.OloScreen
 import com.qux.olo.ui.OloUiState
@@ -96,9 +102,9 @@ fun DashboardScreen(state: OloUiState, vm: OloViewModel) {
         item {
             SectionCard(
                 title = "Device link",
-                subtitle = if (state.demoMode) "Built-in ESP-12 simulator" else "Real ESP-12 over Wi-Fi",
+                subtitle = "Real OLO over Wi-Fi",
                 trailing = {
-                    StatusPill(if (state.demoMode) "DEMO" else "HARDWARE", if (state.demoMode) OloAccent else OloYellow)
+                    StatusPill("HARDWARE", OloYellow)
                 },
             ) {
                 InfoLine("IP address", state.connection.ip)
@@ -137,6 +143,34 @@ fun DashboardScreen(state: OloUiState, vm: OloViewModel) {
                         icon = Icons.Outlined.Refresh,
                         filled = false,
                     )
+                }
+            }
+        }
+
+        item {
+            SectionCard(
+                title = "Pocket games",
+                subtitle = "Offline play on OLO • hold button 2.5s to exit",
+                trailing = {
+                    StatusPill("OFFLINE", OloYellow)
+                },
+            ) {
+                Text(
+                    "Five procedural games run directly on OLO. No phone CPU, no storage — just OLO.",
+                    color = OloSecondary,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
+                )
+                Spacer(Modifier.height(9.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OloGameScores.GAME_NAMES.forEachIndexed { index, name ->
+                        PocketGameRow(
+                            gameId = index,
+                            name = name,
+                            best = state.gameScores.highScore(index),
+                            onPlay = { vm.launchGameOnOlo(index) },
+                        )
+                    }
                 }
             }
         }
@@ -258,12 +292,12 @@ fun DashboardScreen(state: OloUiState, vm: OloViewModel) {
             ) {
                 if (state.savedAnimations.isEmpty()) {
                     Text(
-                        "No animations yet. Restore the three demo animations to get started.",
+                        "No animations yet. Restore the built-in animation to get started.",
                         color = OloSecondary,
                         fontSize = 11.sp,
                     )
                     Spacer(Modifier.height(8.dp))
-                    TactileButton("Restore demos", vm::restoreDemoAnimations, filled = false)
+                    TactileButton("Restore animation", vm::restoreSampleAnimations, filled = false)
                 } else {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(state.savedAnimations, key = { it.id }) { animation ->
@@ -285,9 +319,9 @@ fun DashboardScreen(state: OloUiState, vm: OloViewModel) {
                             onClick = { vm.selectAnimation(null) },
                         )
                         OloChip(
-                            "Restore demos",
+                            "Restore samples",
                             selected = false,
-                            onClick = vm::restoreDemoAnimations,
+                            onClick = vm::restoreSampleAnimations,
                         )
                     }
                 }
@@ -402,4 +436,67 @@ private fun AnimationTile(
             }
         }
     }
+}
+
+@Composable
+private fun PocketGameRow(
+    gameId: Int,
+    name: String,
+    best: Int,
+    onPlay: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = OloSurfaceHigh,
+            border = BorderStroke(1.dp, OloBorder),
+            modifier = Modifier.size(38.dp),
+        ) {
+            Icon(
+                gameIcon(gameId),
+                null,
+                tint = OloAccent,
+                modifier = Modifier.size(20.dp).padding(9.dp),
+            )
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                name,
+                color = OloWhite,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+            Text(
+                if (best > 0) bestScoreLabel(gameId, best) else "NO BEST YET",
+                color = OloSecondaryDim,
+                fontSize = 9.sp,
+                letterSpacing = 0.6.sp,
+            )
+        }
+        TactileButton(
+            "Play",
+            onPlay,
+            modifier = Modifier.width(92.dp),
+            icon = Icons.Outlined.PlayArrow,
+        )
+    }
+}
+
+@Composable
+private fun gameIcon(gameId: Int): ImageVector = when (gameId) {
+    OloGameScores.GAME_DINO -> Icons.Outlined.DirectionsRun
+    OloGameScores.GAME_FLAPPY -> Icons.Outlined.Games
+    OloGameScores.GAME_DICE -> Icons.Outlined.Bolt
+    OloGameScores.GAME_REFLEX -> Icons.Outlined.Speed
+    OloGameScores.GAME_SHAKE -> Icons.Outlined.Timer
+    else -> Icons.Outlined.Games
+}
+
+private fun bestScoreLabel(gameId: Int, best: Int): String = when (gameId) {
+    OloGameScores.GAME_REFLEX -> "${best}ms"
+    else -> "BEST ${best}"
 }

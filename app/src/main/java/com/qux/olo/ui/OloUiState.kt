@@ -1,5 +1,6 @@
 package com.qux.olo.ui
 
+import com.qux.olo.core.model.OloGameScores
 import com.qux.olo.core.oled.HeaderAnimParser
 import com.qux.olo.core.oled.PixelFontSize
 import com.qux.olo.data.DeviceConnection
@@ -32,6 +33,7 @@ enum class LyricFontStyle(val label: String) {
     BOLD("Bold"),
     PIXEL("Pixel"),
     RANDOM("Random"),
+    STORY("Story"),
 }
 
 enum class FaceWidget(val label: String) {
@@ -122,11 +124,14 @@ data class LiveState(
     val keepCasting: Boolean = false,
     val lastNotification: String? = null,
     val usingDemoTrack: Boolean = true,
+    val localAudioLoaded: Boolean = false,
+    val localAudioName: String = "",
+    val lyricFlashEnabled: Boolean = true,
 )
 
 data class SystemState(
     val ip: String = "192.168.4.1",
-    val ssid: String = "OLO-ESP12",
+    val ssid: String = "OLO",
     val password: String = "olo12345",
     val autoSleep: Boolean = true,
     val sleepTimeoutSec: Int = 60,
@@ -137,12 +142,12 @@ data class SystemState(
     val otaProgress: Float? = null,
     val otaStatus: String = "Idle",
     val otaReady: Boolean = false,
+    val soundEffects: Boolean = true,
     val firmwareVersion: String = "1.4.2",
 )
 
 data class OloUiState(
     val screen: OloScreen = OloScreen.DASHBOARD,
-    val demoMode: Boolean = true,
     val connection: DeviceConnection = DeviceConnection(),
     val tint: OledTint = OledTint.ICE,
     val invert: Boolean = false,
@@ -167,6 +172,7 @@ data class OloUiState(
     val studio: StudioState = StudioState(),
     val live: LiveState = LiveState(),
     val system: SystemState = SystemState(),
+    val gameScores: OloGameScores = OloGameScores(),
     val overlay: ActiveOverlay? = null,
     val isCasting: Boolean = false,
     val uptimeSec: Long = 0,

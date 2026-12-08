@@ -9,33 +9,39 @@ import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import com.qux.olo.core.model.HardwareTelemetry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.IOException
+import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.net.SocketAddress
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
 
 /**
  * Dual-network router for Android 15+.
  *
- * When the phone is on the ESP-12's no-internet AP (OLO-ESP12 @ 192.168.4.1)
+ * When the phone is on OLO's no-internet AP (OLO @ 192.168.4.1)
  * while 5G cellular is ON, Android routes all default sockets over 5G so
  * HTTP/UDP packets never reach 192.168.4.1. This class keeps two dedicated
  * Network handles alive simultaneously:
  *
- *   espWifiNetwork   -> TRANSPORT_WIFI (ESP-12 reachable)
+ *   espWifiNetwork   -> TRANSPORT_WIFI (OLO reachable)
  *   internetNetwork  -> NET_CAPABILITY_INTERNET | VALIDATED (5G / home Wi-Fi)
  *
  * Every control-plane call (/sync, /upload, /layout, /status, /ota) and every
@@ -70,12 +76,18 @@ class NetworkRouter(
     private val _espIp = MutableStateFlow<String?>(null)
     val espIp: StateFlow<String?> = _espIp.asStateFlow()
 
+    /** Decoded 0x03 hardware telemetry from the OLO (button / shake). */
+    private val _telemetry = MutableSharedFlow<HardwareTelemetry>(extraBufferCapacity = 32)
+    val telemetry: SharedFlow<HardwareTelemetry> = _telemetry.asSharedFlow()
+
+    private var telemetryJob: Job? = null
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var probeJob: Job? = null
 
-    // Default ESP-12 address. Overridden by System screen or auto-discovery.
+    // Default OLO address. Overridden by System screen or auto-discovery.
     var espHost: String = "192.168.4.1"
         private set
 
@@ -102,7 +114,7 @@ class NetworkRouter(
                 if (cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
                     !cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 ) {
-                    // Wi-Fi network without internet = the ESP-12 AP.
+                    // Wi-Fi network without internet = the OLO AP.
                     espWifiNetwork = network
                     espHost = networkToHost(network)
                     rebuildEspClients()
@@ -190,15 +202,37 @@ class NetworkRouter(
         try {
             val socket = DatagramSocket()
             network.bindSocket(socket)
+            socket.soTimeout = 1000
             espUdpSocket = socket
+            telemetryJob = scope.launch { receiveTelemetry(socket) }
         } catch (e: Exception) {
             espUdpSocket = null
         }
     }
 
     private fun closeEspUdpSocket() {
+        telemetryJob?.cancel()
+        telemetryJob = null
         espUdpSocket?.close()
         espUdpSocket = null
+    }
+
+    /** Listens for 6-byte 0x03 telemetry packets on the OLO-bound UDP socket. */
+    private suspend fun receiveTelemetry(socket: DatagramSocket) {
+        val buffer = ByteArray(64)
+        while (scope.isActive) {
+            try {
+                val packet = DatagramPacket(buffer, buffer.size)
+                socket.receive(packet)
+                val parsed = HardwareTelemetry.parse(buffer, packet.length) ?: continue
+                _telemetry.tryEmit(parsed)
+            } catch (e: SocketTimeoutException) {
+                // Idle timeout: loop again so cancellation is honoured.
+            } catch (e: Exception) {
+                if (!scope.isActive) break
+                delay(50)
+            }
+        }
     }
 
     private fun refreshEspReachable() {
@@ -226,7 +260,7 @@ class NetworkRouter(
                         }
                     }
                 } catch (e: Exception) {
-                    // Expected while the ESP-12 is offline / not on Wi-Fi yet.
+                    // Expected while the OLO is offline / not on Wi-Fi yet.
                 }
                 delay(2000L)
             }
@@ -237,7 +271,7 @@ class NetworkRouter(
     // Public API
     // -----------------------------------------------------------------------
 
-    /** Returns the OkHttpClient bound to the ESP-12 Wi-Fi network, or null. */
+    /** Returns the OkHttpClient bound to the OLO Wi-Fi network, or null. */
     fun espClient(): OkHttpClient? = espHttpClient
 
     /** Returns the OkHttpClient bound to the internet network, or null. */

@@ -259,11 +259,11 @@ fun CustomizerScreen(state: OloUiState, vm: OloViewModel) {
                 Text(
                     when {
                         !state.customizer.stepSensorAvailable ->
-                            "This phone has no step-counter sensor. OLO keeps using its 6,420-step demo baseline."
+                            "This phone has no step-counter sensor. OLO keeps using its 6,420-step baseline."
                         state.customizer.stepPermissionGranted ->
                             "Activity recognition is granted. Real step counts are now feeding the face."
                         else ->
-                            "Grant activity recognition to replace the demo counter with your real step count."
+                            "Grant activity recognition to replace the baseline estimate with your real step count."
                     },
                     color = OloSecondary,
                     fontSize = 11.sp,
@@ -319,7 +319,7 @@ private fun widgetIcon(widget: FaceWidget): ImageVector = when (widget) {
 private fun widgetSubtitle(widget: FaceWidget, state: OloUiState): String = when (widget) {
     FaceWidget.TIME -> if (state.customizer.use24Hour) "Big digital clock • 24-hour" else "Big digital clock • 12-hour"
     FaceWidget.WEATHER -> "${state.weatherTemp}°C with sun / cloud / rain icon"
-    FaceWidget.STEPS -> if (state.stepsSimulated) "6,420 demo baseline • slow increment" else "Live phone step counter"
+    FaceWidget.STEPS -> if (state.stepsSimulated) "6,420-step baseline • slow increment" else "Live phone step counter"
     FaceWidget.BATTERY -> "${state.battery}% phone battery${if (state.charging) " • charging" else ""}"
     FaceWidget.TIMER -> "${state.customizer.timerMinutes}-minute focus countdown"
     FaceWidget.BACKGROUND -> "Saved .anim frame composited behind the face"

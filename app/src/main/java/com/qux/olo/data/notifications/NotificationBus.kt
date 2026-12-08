@@ -41,6 +41,7 @@ class OloNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        instance = this
         musicTracker = MusicSessionTracker(
             applicationContext,
             ComponentName(this, OloNotificationListener::class.java),
@@ -53,6 +54,7 @@ class OloNotificationListener : NotificationListenerService() {
         musicTracker?.stop()
         if (activeTracker == musicTracker) activeTracker = null
         musicTracker = null
+        if (instance === this) instance = null
         super.onListenerDisconnected()
     }
 
@@ -60,7 +62,38 @@ class OloNotificationListener : NotificationListenerService() {
         musicTracker?.stop()
         if (activeTracker == musicTracker) activeTracker = null
         musicTracker = null
+        if (instance === this) instance = null
         super.onDestroy()
+    }
+
+    /**
+     * Play-Store-safe call control: only the native Answer / Decline
+     * `Notification.Action.actionIntent` of the ringing call is invoked.
+     * No CALL_PHONE permission and no reflection.
+     */
+    fun answerActiveCall(): Boolean = actOnCall(decline = false)
+
+    fun declineActiveCall(): Boolean = actOnCall(decline = true)
+
+    private fun actOnCall(decline: Boolean): Boolean {
+        val notifications = runCatching { activeNotifications }.getOrNull() ?: return false
+        val wanted = if (decline) DECLINE_WORDS else ANSWER_WORDS
+        for (sbn in notifications) {
+            val notification = sbn.notification ?: continue
+            val template = notification.extras
+                ?.getString(Notification.EXTRA_TEMPLATE)
+                .orEmpty()
+            val isCall = notification.category == Notification.CATEGORY_CALL ||
+                template.contains("CallStyle", ignoreCase = true)
+            if (!isCall) continue
+            val actions = notification.actions ?: continue
+            val action = actions.firstOrNull { candidate ->
+                val title = candidate.title?.toString()?.lowercase().orEmpty()
+                wanted.any { title.contains(it) }
+            } ?: continue
+            if (runCatching { action.actionIntent.send() }.isSuccess) return true
+        }
+        return false
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -101,6 +134,19 @@ class OloNotificationListener : NotificationListenerService() {
         @Volatile
         var activeTracker: MusicSessionTracker? = null
             private set
+
+        @Volatile
+        private var instance: OloNotificationListener? = null
+
+        /** Called from the ViewModel when OLO reports BTN_CALL_PICK. */
+        fun answerCall(): Boolean = instance?.answerActiveCall() ?: false
+
+        /** Called from the ViewModel when OLO reports BTN_CALL_CUT. */
+        fun declineCall(): Boolean = instance?.declineActiveCall() ?: false
+
+        private val ANSWER_WORDS = listOf("answer", "accept", "pick up", "pickup")
+        private val DECLINE_WORDS =
+            listOf("decline", "reject", "hang up", "hangup", "end call", "dismiss")
 
         private val CALL_PACKAGES = setOf(
             "com.android.dialer",

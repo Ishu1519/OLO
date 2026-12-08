@@ -1,5 +1,6 @@
 package com.qux.olo.data.lyrics
 
+import com.qux.olo.core.lyrics.LyricTransliterator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -49,5 +50,36 @@ class LrcParserTest {
         assertEquals("Pixels dancing everywhere", track.nextLine(7_000)?.text)
         assertEquals(7_000L, track.endOfCurrentLine(3_500))
         assertEquals(track.durationMs, track.endOfCurrentLine(42_000))
+    }
+
+    @Test
+    fun indianScriptsTransliterateToCleanAscii() {
+        // The 128×64 OLED font set is ASCII-only, so native-script lyrics must
+        // be romanized instead of rendering as a wall of '?' glyphs.
+        val gurmukhi = LyricTransliterator.toOledAscii("ਇੱਕ ਤੇਰਾ")
+        val devanagari = LyricTransliterator.toOledAscii("इक तेरा")
+
+        for (text in listOf(gurmukhi, devanagari)) {
+            assertTrue("'$text' must not contain '?'", !text.contains('?'))
+            assertTrue("'$text' must be non-empty", text.isNotBlank())
+            assertTrue(
+                "'$text' must be printable ASCII",
+                text.all { it.code in 0x20..0x7E },
+            )
+            assertTrue(
+                "'$text' must keep Latin letters",
+                text.any { it.isLetter() && it.code < 128 },
+            )
+        }
+        assertTrue(gurmukhi.lowercase().contains("t"))
+        assertTrue(devanagari.lowercase().contains("t"))
+    }
+
+    @Test
+    fun lrcParserRomanizesNativeScriptLyrics() {
+        val lines = LrcParser.parse("[00:01.00]ਇੱਕ ਤੇਰਾ\n[00:04.00]इक तेरा")
+        assertEquals(2, lines.size)
+        assertTrue(lines.none { it.text.contains('?') })
+        assertTrue(lines.all { line -> line.text.all { it.code in 0x20..0x7E } })
     }
 }

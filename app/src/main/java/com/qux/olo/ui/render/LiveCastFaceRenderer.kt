@@ -2,6 +2,7 @@ package com.qux.olo.ui.render
 
 import com.qux.olo.core.oled.OledFramebuffer
 import com.qux.olo.core.oled.OloFonts
+import com.qux.olo.core.oled.StorySprites
 import com.qux.olo.core.oled.PixelIcon
 import com.qux.olo.core.oled.PixelIcons
 import com.qux.olo.core.oled.TypefaceRasterizer
@@ -12,6 +13,11 @@ import java.util.Locale
 import kotlin.math.sin
 
 object LiveCastFaceRenderer {
+    // Strict, non-overlapping 64 px bands (see collab/SYNC_BOARD.md §1).
+    private const val LYRIC_BAND_TOP = 15
+    private const val LYRIC_BAND_BOTTOM = 44
+    private const val EQ_MAX_HEIGHT = 7
+
     fun render(fb: OledFramebuffer, state: OloUiState, elapsedMs: Long, track: LyricsTrack?) {
         val live = state.live
         val duration = live.durationMs.coerceAtLeast(1)
@@ -41,13 +47,17 @@ object LiveCastFaceRenderer {
         val lineDuration = (lineEnd - line.timeMs).coerceAtLeast(600L)
         val entry = (position - line.timeMs).coerceAtLeast(0L)
         val style = resolveStyle(live.lyricFont, index)
-        drawLyrics(fb, line.text, position, line.timeMs, lineDuration, style, entry)
+        if (style == LyricFontStyle.STORY) {
+            drawStoryLyrics(fb, line.text, position, line.timeMs, lineDuration, entry, elapsedMs, state.live.lyricFlashEnabled)
+        } else {
+            drawLyrics(fb, line.text, position, line.timeMs, lineDuration, style, entry)
+        }
 
         if (next != null) {
-            OloFonts.MICRO.draw(fb, 4, 48, "NEXT")
-            fb.drawMarquee(OloFonts.MICRO, 24, 48, 100, "${next.text.uppercase(Locale.US)} - ", (elapsedMs / 70L).toInt())
+            OloFonts.MICRO.draw(fb, 4, 46, "NEXT")
+            fb.drawMarquee(OloFonts.MICRO, 24, 46, 100, "${next.text.uppercase(Locale.US)} - ", (elapsedMs / 70L).toInt())
         } else {
-            OloFonts.MICRO.draw(fb, 4, 48, "OLO LIVE - BY QUX LABS")
+            OloFonts.MICRO.draw(fb, 4, 46, "OLO LIVE - BY QUX LABS")
         }
 
         drawEqualizer(fb, elapsedMs)
@@ -85,7 +95,7 @@ object LiveCastFaceRenderer {
                 OloFonts.CYBER.drawWrapped(
                     fb,
                     x = 4 + glitch,
-                    y = 14,
+                    y = 15,
                     text = text.uppercase(Locale.US),
                     maxWidth = 120,
                     scale = 2,
@@ -101,6 +111,53 @@ object LiveCastFaceRenderer {
             LyricFontStyle.PIXEL -> drawWordPop(fb, text, position, lineStart, lineDuration)
             LyricFontStyle.BOLD -> drawTypewriter(fb, text, entry, lineDuration)
             LyricFontStyle.RANDOM -> Unit
+            else -> Unit
+        }
+    }
+
+    private fun drawStoryLyrics(
+        fb: OledFramebuffer,
+        text: String,
+        position: Long,
+        lineStart: Long,
+        lineDuration: Long,
+        entry: Long,
+        elapsedMs: Long,
+        lyricFlashEnabled: Boolean,
+    ) {
+        val mood = StorySprites.moodFor(text)
+        val beatPhase = sin(((elapsedMs / 300.0) * kotlin.math.PI * 2.0).toFloat())
+        val highEnergy = mood == StorySprites.StoryMood.HEART
+        if (lyricFlashEnabled && highEnergy && entry < 120L) {
+            fb.invertAll()
+            return
+        }
+        val bounce = (beatPhase * 2f).toInt()
+        val lyricTop = 15 + bounce
+        val lyricBottom = 44 + bounce
+        StorySprites.render(fb, mood, beatPhase, elapsedMs)
+
+        val reveal = (entry / 350.0).coerceIn(0.0, 1.0).toFloat()
+        val revealLimit = (40f + (reveal * 84f).toInt()).coerceAtMost(124f).toInt()
+        val pixels = TypefaceRasterizer.render(
+            text = text.uppercase(Locale.US),
+            textSizePx = 11f,
+            threshold = 128,
+            invert = false,
+            maxLines = 1,
+            centerY = 29.5f + bounce,
+        )
+        var y = lyricTop
+        while (y <= lyricBottom) {
+            val row = y * fb.width
+            for (x in 40 until revealLimit) {
+                if (pixels[row + x]) fb.setPixel(x, y)
+            }
+            y++
+        }
+        if (reveal < 1f) {
+            val cursorX = (revealLimit - 1).coerceAtLeast(40)
+            fb.drawLine(cursorX, lyricTop, cursorX, lyricBottom)
         }
     }
 
@@ -117,7 +174,7 @@ object LiveCastFaceRenderer {
         val totalWords = text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }.coerceAtLeast(1)
         val wordDuration = (lineDuration * 0.82f / totalWords).coerceAtLeast(180f)
         val currentWord = (((position - lineStart) / wordDuration).toInt()).coerceIn(0, totalWords - 1)
-        val lineHeight = font.glyphHeight * scale + 2
+        val lineHeight = font.glyphHeight * scale + 1
         var globalIndex = 0
         var y = 15
         for (line in lines) {
@@ -148,20 +205,22 @@ object LiveCastFaceRenderer {
         val reveal = (entry.toFloat() / (lineDuration * 0.62f)).coerceIn(0f, 1f)
         val revealX = (reveal * 128f).toInt().coerceIn(0, 127)
         val pixels = TypefaceRasterizer.render(
-            text = text,
-            textSizePx = 20f,
+            text = text.uppercase(Locale.US),
+            textSizePx = 13f,
             threshold = 128,
             maxLines = 2,
+            centerY = 29.5f,
         )
-        for (y in 10..49) {
+        // Hard clip to the lyric band (y 15..44) so BOLD never bleeds into NEXT.
+        for (y in LYRIC_BAND_TOP..LYRIC_BAND_BOTTOM) {
             val row = y * fb.width
             for (x in 0..revealX) {
                 if (pixels[row + x]) fb.setPixel(x, y)
             }
         }
         if (reveal < 1f) {
-            fb.drawLine(revealX, 13, revealX, 47)
-            if ((entry / 180L) % 2L == 0L) fb.fillRect(revealX, 13, 2, 2)
+            fb.drawLine(revealX, LYRIC_BAND_TOP, revealX, LYRIC_BAND_BOTTOM)
+            if ((entry / 180L) % 2L == 0L) fb.fillRect(revealX, LYRIC_BAND_TOP, 2, 2)
         }
     }
 
@@ -171,10 +230,9 @@ object LiveCastFaceRenderer {
             val x = 4 + i * 8
             val wave = (sin(i * 0.71f + t * 6.2f) * 0.5f + 0.5f)
             val beat = (sin(t * 3.1f) * 0.5f + 0.5f) * 2f
-            val height = (2 + wave * 7f + beat).toInt().coerceIn(2, 10)
-            fb.fillRect(x, 63 - height, 6, height)
-            fb.setPixel(x, 62 - height)
-            fb.setPixel(x + 5, 62 - height)
+            // Band y = 56..63 only: max height 7 keeps every bar below NEXT.
+            val height = (1 + wave * 5f + beat).toInt().coerceIn(1, EQ_MAX_HEIGHT)
+            fb.fillRect(x, fb.height - height, 6, height)
         }
     }
 

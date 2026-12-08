@@ -2,6 +2,8 @@ package com.qux.olo.data.network
 
 import com.qux.olo.data.DeviceStatus
 import com.qux.olo.data.SyncPayload
+import com.qux.olo.core.model.OloConfig
+import com.qux.olo.core.model.OloGameScores
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -25,7 +27,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 /**
- * Complete ESP-12 HTTP protocol client.
+ * Complete OLO HTTP protocol client.
  *
  * POST /sync   form payload epoch/tz/temp/icon/steps/batt/chg
  * POST /upload raw .anim stream
@@ -34,13 +36,17 @@ import kotlin.math.min
  * POST /ota    raw firmware stream with progress
  *
  * All calls go through the [client] provided by the caller. When used with
- * [NetworkRouter.espClient()], traffic is forced over the ESP-12 Wi-Fi link
+ * [NetworkRouter.espClient()], traffic is forced over the OLO Wi-Fi link
  * even when 5G cellular is active (Android 15 dual-network fix).
  */
 class OloDeviceClient(
     private val client: OkHttpClient,
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    private companion object {
+        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    }
 
     suspend fun sync(ip: String, payload: SyncPayload): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -79,6 +85,41 @@ class OloDeviceClient(
         runCatching {
             val body = execute(Request.Builder().url(url(ip, "/status")).get().build())
             parseStatus(body, ip)
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // v2.0.0 config / scores / games
+    // -----------------------------------------------------------------------
+
+    suspend fun fetchConfig(ip: String): Result<OloConfig> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = execute(Request.Builder().url(url(ip, "/config")).get().build())
+            OloConfig.fromJson(body) ?: throw IOException("Invalid /config payload")
+        }
+    }
+
+    suspend fun pushConfig(ip: String, config: OloConfig): Result<OloConfig> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = config.toJson().toRequestBody(JSON_MEDIA_TYPE)
+                val response = execute(Request.Builder().url(url(ip, "/config")).post(body).build())
+                OloConfig.fromJson(response) ?: config.sanitized()
+            }
+        }
+
+    suspend fun fetchScores(ip: String): Result<OloGameScores> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = execute(Request.Builder().url(url(ip, "/scores")).get().build())
+            OloGameScores.fromJson(body) ?: throw IOException("Invalid /scores payload")
+        }
+    }
+
+    suspend fun launchGame(ip: String, gameId: Int): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = ByteArray(0).toRequestBody(JSON_MEDIA_TYPE)
+            execute(Request.Builder().url(url(ip, "/launch_game?id=${gameId.coerceIn(0, 4)}")).post(body).build())
+            Unit
         }
     }
 

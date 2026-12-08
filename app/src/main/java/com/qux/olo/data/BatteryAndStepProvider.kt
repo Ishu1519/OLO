@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
 
 /**
  * Real phone battery + step-counter bridge. Every permission/sensor check is
- * defensive: the UI falls back to the simulated demo counters if anything is
+ * defensive: the UI falls back to a baseline counter if anything is
  * unavailable or denied.
  */
 class BatteryAndStepProvider(private val context: Context) : AutoCloseable {

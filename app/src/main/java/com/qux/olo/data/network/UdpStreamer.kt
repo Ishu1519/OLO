@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicReference
  * Each datagram is 1,025 bytes: byte 0 is 0x01 (live frame) or 0x02
  * (five-second notification overlay); bytes 1..1024 are the raw SSD1306 frame.
  *
- * The [NetworkRouter] binds the DatagramSocket to the ESP-12 Wi-Fi network,
+ * The [NetworkRouter] binds the DatagramSocket to the OLO Wi-Fi network,
  * so on Android 15+ packets reach 192.168.4.1 even when 5G cellular is ON.
  * The send loop lives on Dispatchers.IO and never touches the main thread.
  */

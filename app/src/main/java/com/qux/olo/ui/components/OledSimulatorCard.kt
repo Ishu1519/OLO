@@ -107,16 +107,16 @@ fun OledSimulatorCard(
                 }
                 Spacer(Modifier.weight(1f))
                 Surface(
-                    color = if (state.demoMode) OloAccent.copy(alpha = 0.12f) else OloYellow.copy(alpha = 0.12f),
+                    color = OloYellow.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(6.dp),
                     border = androidx.compose.foundation.BorderStroke(
                         1.dp,
-                        if (state.demoMode) OloAccentDim else OloYellow.copy(alpha = 0.5f),
+                        OloYellow.copy(alpha = 0.5f),
                     ),
                 ) {
                     Text(
-                        if (state.demoMode) "SIM ESP-12" else "LIVE ESP-12",
-                        color = if (state.demoMode) OloAccent else OloYellow,
+                        "LIVE OLO",
+                        color = OloYellow,
                         fontSize = 9.sp,
                         letterSpacing = 1.sp,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),

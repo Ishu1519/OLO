@@ -9,6 +9,7 @@ import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import com.qux.olo.core.lyrics.LyricTransliterator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -83,6 +84,14 @@ class MusicSessionTracker(
             a = a.replace(Regex("""\s+"""), " ")
             return a.trim()
         }
+
+        /** Title that is guaranteed drawable on the 128×64 ASCII OLED. */
+        fun displayTitle(title: String): String =
+            LyricTransliterator.toOledAscii(cleanTitle(title)).ifBlank { cleanTitle(title) }
+
+        /** Artist that is guaranteed drawable on the 128×64 ASCII OLED. */
+        fun displayArtist(artist: String): String =
+            LyricTransliterator.toOledAscii(cleanArtist(artist)).ifBlank { cleanArtist(artist) }
     }
 
     private val sessionManager =

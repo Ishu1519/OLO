@@ -49,7 +49,7 @@ object SystemFaceRenderer {
 
     private fun renderSystem(fb: OledFramebuffer, state: OloUiState) {
         OloFonts.CRISP.drawCentered(fb, 1, "SYSTEM", 2, 1)
-        fb.drawBadge(if (state.demoMode) "DEMO" else "LIVE", 99, 2)
+        fb.drawBadge("LIVE", 99, 2)
 
         PixelIcons.draw(fb, PixelIcon.WIFI, 4, 18)
         OloFonts.CRISP.draw(fb, 18, 20, state.connection.ip)

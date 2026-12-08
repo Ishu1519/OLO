@@ -1,5 +1,6 @@
 package com.qux.olo.data.lyrics
 
+import com.qux.olo.core.lyrics.LyricTransliterator
 import com.qux.olo.data.notifications.MusicSessionTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,7 +30,7 @@ data class LrclibTrack(
  * Real LRCLIB search/get client used by Live Cast.
  *
  * Uses [internetClient] (NetworkRouter's internet-bound OkHttpClient) so
- * lyrics work over 5G even while Wi-Fi is connected to the ESP-12 AP.
+ * lyrics work over 5G even while Wi-Fi is connected to the OLO AP.
  *
  * `loadTrack` fallback chain:
  *   1. `/api/get?artist_name&track_name&duration` -> syncedLyrics
@@ -97,7 +98,7 @@ class LrclibClient(
                 direct?.plainLyrics?.isNotBlank() == true -> direct
                 else -> {
                     val results = search("$cleanArtist $cleanTitle").getOrDefault(emptyList())
-                    results.firstOrNull { it.syncedLyrics?.isNotBlank() == true }
+                    pickBestSynced(results, cleaned.duration)
                         ?: results.firstOrNull { it.plainLyrics?.isNotBlank() == true }
                         ?: direct
                         ?: cleaned
@@ -111,8 +112,8 @@ class LrclibClient(
                 if (lines.isNotEmpty()) {
                     cacheLrc(cacheKey, syncedLrc)
                     return@runCatching LyricsTrack(
-                        title = full.trackName.ifBlank { cleanTitle },
-                        artist = full.artistName.ifBlank { cleanArtist },
+                        title = LyricTransliterator.toOledAscii(full.trackName.ifBlank { cleanTitle }),
+                        artist = LyricTransliterator.toOledAscii(full.artistName.ifBlank { cleanArtist }),
                         durationMs = (full.duration?.times(1000)?.toLong() ?: (lines.last().timeMs + 5_000L))
                             .coerceAtLeast(lines.last().timeMs + 1_000L),
                         lines = lines,
@@ -131,8 +132,8 @@ class LrclibClient(
                     LyricLine(timeMs = (i.toLong() * scrollDur) / plainLines.size.coerceAtLeast(1), text = text.trim())
                 }
                 return@runCatching LyricsTrack(
-                    title = full.trackName.ifBlank { cleanTitle },
-                    artist = full.artistName.ifBlank { cleanArtist },
+                    title = LyricTransliterator.toOledAscii(full.trackName.ifBlank { cleanTitle }),
+                    artist = LyricTransliterator.toOledAscii(full.artistName.ifBlank { cleanArtist }),
                     durationMs = scrollDur,
                     lines = synth,
                     synced = false,
@@ -147,14 +148,47 @@ class LrclibClient(
     private fun parseCached(lrc: String, track: LrclibTrack): LyricsTrack {
         val lines = LrcParser.parse(lrc)
         return LyricsTrack(
-            title = track.trackName,
-            artist = track.artistName,
+            title = LyricTransliterator.toOledAscii(track.trackName),
+            artist = LyricTransliterator.toOledAscii(track.artistName),
             durationMs = (track.duration?.times(1000)?.toLong() ?: (lines.lastOrNull()?.timeMs ?: 0L) + 5_000L)
                 .coerceAtLeast((lines.lastOrNull()?.timeMs ?: 0L) + 1_000L),
             lines = lines,
             synced = true,
             source = "lrclib-cache",
         )
+    }
+
+    /**
+     * Among synced candidates, prefer one whose duration is within 5 s of the
+     * track and whose text is already romanized — Indian songs usually have
+     * both a native-script and a Latin-script LRC upload, and the OLED can only
+     * draw ASCII.
+     */
+    private fun pickBestSynced(results: List<LrclibTrack>, targetDurationSec: Double?): LrclibTrack? {
+        val synced = results.filter { !it.syncedLyrics.isNullOrBlank() }
+        if (synced.isEmpty()) return null
+        val targetMs = targetDurationSec?.times(1000)?.toLong() ?: 0L
+        val near = if (targetMs > 0) {
+            synced.filter { candidate ->
+                val ms = candidate.duration?.times(1000)?.toLong() ?: return@filter true
+                kotlin.math.abs(ms - targetMs) <= 5_000L
+            }.ifEmpty { synced }
+        } else {
+            synced
+        }
+        return near.maxByOrNull { romanizedRatio(it.syncedLyrics.orEmpty()) }
+    }
+
+    private fun romanizedRatio(lrc: String): Float {
+        var letters = 0
+        var ascii = 0
+        for (ch in lrc) {
+            if (ch.isLetter()) {
+                letters++
+                if (ch.code < 128) ascii++
+            }
+        }
+        return if (letters == 0) 0f else ascii.toFloat() / letters
     }
 
     private fun cacheKey(track: LrclibTrack): String {

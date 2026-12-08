@@ -24,12 +24,11 @@ data class BatteryInfo(
 )
 
 data class DeviceConnection(
-    val demo: Boolean = true,
-    val connected: Boolean = true,
+    val connected: Boolean = false,
     val connecting: Boolean = false,
     val ip: String = "192.168.4.1",
-    val ssid: String? = "OLO-ESP12",
-    val firmware: String = "OLO-FW 1.4.2",
+    val ssid: String? = "OLO",
+    val firmware: String = "unknown",
     val rssi: Int = -42,
     val lastSyncEpochSec: Long? = null,
     val error: String? = null,

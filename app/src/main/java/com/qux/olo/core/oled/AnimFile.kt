@@ -1,7 +1,7 @@
 package com.qux.olo.core.oled
 
 /**
- * Binary .anim container used by the ESP-12 LittleFS filesystem.
+ * Binary .anim container used by the OLO LittleFS filesystem.
  *
  * 6-byte header: magic "QX" | uint16 LE frameCount | uint8 fps | uint8 flags
  * followed by frameCount raw 1,024-byte SSD1306 frames.

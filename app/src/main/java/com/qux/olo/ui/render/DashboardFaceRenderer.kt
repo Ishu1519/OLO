@@ -53,11 +53,7 @@ object DashboardFaceRenderer {
         OloFonts.CRISP.draw(fb, batteryX, 39, batteryText)
         OloFonts.MICRO.draw(fb, batteryX, 47, if (state.charging) "CHG" else "BATT")
 
-        val ticker = if (state.demoMode) {
-            "OLO - BY QUX LABS - SIMULATED ESP-12 - "
-        } else {
-            "OLO - BY QUX LABS - ${state.connection.ip} - "
-        }
+        val ticker = "OLO - BY QUX LABS - ${state.connection.ip} - "
         fb.drawMarquee(OloFonts.MICRO, 2, 57, 124, ticker, (elapsedMs / 55L).toInt())
     }
 
