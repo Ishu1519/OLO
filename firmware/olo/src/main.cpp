@@ -48,13 +48,14 @@
 #include <ESP8266HTTPUpdateServer.h>
 #include <time.h>
 #include <ArduinoOTA.h>
+#include "olo_r4_anim.h"  // built-in VideoFrame_R4 animation (PROGMEM)
 
 extern "C" {
 #include <user_interface.h>
 }
 
 #ifndef OLO_FW_VERSION
-#define OLO_FW_VERSION "2.0.0"
+#define OLO_FW_VERSION "2.1.0"
 #endif
 
 #define OLO_PROTOCOL_VERSION 2
@@ -1904,6 +1905,106 @@ static void serializeFaceLayout(const FaceLayout &c, uint8_t *b) {
   b[16] = c.legacyFlags;
 }
 
+// ---------------------------------------------------------------------------
+// Built-in VideoFrame_R4 animation (embedded in the app image, PROGMEM).
+// A single OTA .bin therefore always has the front-page animation, even when
+// LittleFS is empty/old. A one-time "clean slate" marker wipes legacy data.
+// ---------------------------------------------------------------------------
+
+static const char *BUILTIN_ANIM_PATH = "/anim/VideoFrame_R4.anim";
+static const char *CLEAN_SLATE_MARKER = "/clean.v3";
+
+static bool writeBuiltinAnimFile() {
+  LittleFS.remove(BUILTIN_ANIM_PATH);
+  File f = LittleFS.open(BUILTIN_ANIM_PATH, "w");
+  if (!f) return false;
+  uint8_t chunk[1024];
+  size_t total = 0;
+  for (size_t off = 0; off < OLO_R4_ANIM_SIZE; off += sizeof(chunk)) {
+    size_t n = OLO_R4_ANIM_SIZE - off;
+    if (n > sizeof(chunk)) n = sizeof(chunk);
+    memcpy_P(chunk, OLO_R4_ANIM + off, n);
+    if (f.write(chunk, n) != n) {
+      f.close();
+      LittleFS.remove(BUILTIN_ANIM_PATH);
+      return false;
+    }
+    total += n;
+  }
+  f.close();
+  return total == OLO_R4_ANIM_SIZE;
+}
+
+static bool builtinAnimPresent() {
+  if (!LittleFS.exists(BUILTIN_ANIM_PATH)) return false;
+  File f = LittleFS.open(BUILTIN_ANIM_PATH, "r");
+  if (!f) return false;
+  bool ok = f.size() == OLO_R4_ANIM_SIZE;
+  f.close();
+  return ok;
+}
+
+static bool ensureBuiltinAnim() {
+  if (builtinAnimPresent()) return true;
+  bool ok = writeBuiltinAnimFile();
+  Serial.printf("[anim] builtin VideoFrame_R4 %s (%u bytes)\n",
+                ok ? "installed" : "install FAILED", (unsigned)OLO_R4_ANIM_SIZE);
+  return ok;
+}
+
+// Removes user data / old saved animations / old layout+config and installs
+// the built-in VideoFrame_R4 as the main face (faceMode = Saved Animation).
+static void factoryWipeLittleFS() {
+  static const char *victims[] = {"/layout.bin", "/config.bin", "/scores.bin", "/state.bin",
+                                  "/last.txt", "/wifi.txt"};
+  for (size_t i = 0; i < sizeof(victims) / sizeof(victims[0]); ++i) {
+    if (LittleFS.exists(victims[i])) LittleFS.remove(victims[i]);
+  }
+  String oldAnims[24];
+  int oldCount = 0;
+  Dir dir = LittleFS.openDir("/anim");
+  while (dir.next() && oldCount < 24) {
+    if (dir.isFile()) oldAnims[oldCount++] = dir.fileName();
+  }
+  for (int i = 0; i < oldCount; ++i) {
+    LittleFS.remove(String("/anim/") + oldAnims[i]);
+  }
+
+  configDefaults();
+  saveConfig();
+  scoresDefaults();
+  saveScores();
+  faceCfg = FaceLayout();
+  layoutValid = false;
+
+  ensureBuiltinAnim();
+  File last = LittleFS.open("/last.txt", "w");
+  if (last) {
+    last.print(BUILTIN_ANIM_PATH);
+    last.close();
+  }
+  FaceLayout fresh;
+  fresh.faceMode = FACE_SAVED_ANIM;
+  uint8_t raw[32];
+  serializeFaceLayout(fresh, raw);
+  File lf = LittleFS.open("/layout.bin", "w");
+  if (lf) {
+    lf.write(raw, 32);
+    lf.close();
+  }
+  File mark = LittleFS.open(CLEAN_SLATE_MARKER, "w");
+  if (mark) {
+    mark.print("r4");
+    mark.close();
+  }
+  Serial.println(F("[fs] clean slate: wiped old data, VideoFrame_R4 is the main face"));
+}
+
+static void cleanSlateIfNeeded() {
+  if (LittleFS.exists(CLEAN_SLATE_MARKER)) return;
+  factoryWipeLittleFS();
+}
+
 static void initFilesystem() {
   LittleFSConfig cfg;
   cfg.setAutoFormat(true);
@@ -1918,6 +2019,8 @@ static void initFilesystem() {
     Serial.printf("[fs] LittleFS ready: %u / %u bytes used\n", (unsigned)bootInfo.usedBytes,
                   (unsigned)bootInfo.totalBytes);
   }
+
+  cleanSlateIfNeeded();
 
   File f = LittleFS.open("/layout.bin", "r");
   if (f) {
@@ -2796,6 +2899,7 @@ static void printHelp() {
   Serial.println(F("  MIC                      print the live mic level"));
   Serial.println(F("  TEST                     panel test + 60s telemetry test mode"));
   Serial.println(F("  SAVE / WAKE / OTA        power + OTA Recovery mode"));
+  Serial.println(F("  WIPE                     factory reset (old data wiped, VideoFrame_R4 front page)"));
   Serial.println(F("  REBOOT                   restart"));
   Serial.println(F("  HELP                     this list"));
 }
@@ -2854,6 +2958,11 @@ static void handleSerialCommand(String line) {
                   micBiasOn ? 1 : 0);
   } else if (line.equalsIgnoreCase("OTA")) {
     enterDevOtaMode();
+  } else if (line.equalsIgnoreCase("WIPE")) {
+    factoryWipeLittleFS();
+    Serial.println(F("[fs] factory wipe done, rebooting"));
+    delay(250);
+    ESP.restart();
   } else if (line.startsWith("WIFI ")) {
     String arg = line.substring(5);
     int bar = arg.indexOf('|');
@@ -2983,7 +3092,17 @@ static void applyConfiguredFace() {
     if (animPlaying) stopAnimPlayback();
     activeFace = "emo";
   } else if (faceCfg.faceMode == FACE_SAVED_ANIM) {
-    if (!animPlaying && !resumeLastAnimation()) activeFace = "dashboard";
+    if (!animPlaying) {
+      bool started = resumeLastAnimation();
+      if (!started && ensureBuiltinAnim()) {
+        started = startAnimPlayback(BUILTIN_ANIM_PATH);
+        if (started) {
+          Serial.printf("[anim] builtin %s (%u frames @ %u fps)\n", BUILTIN_ANIM_PATH,
+                        animFrames, animFps);
+        }
+      }
+      if (!started) activeFace = "dashboard";
+    }
     // resumeLastAnimation/startAnimPlayback already set activeFace = "studio"
   } else if (faceCfg.faceMode == FACE_MINIMAL) {
     if (animPlaying) stopAnimPlayback();
@@ -3613,9 +3732,9 @@ void setup() {
   configureMicInput();
   randomSeed(ESP.getCycleCount());
 
-  // No layout file yet but a saved animation exists (e.g. first boot after the
-  // test-animation flash): keep showing that animation as the main face.
-  if (!layoutValid && LittleFS.exists("/last.txt")) faceCfg.faceMode = FACE_SAVED_ANIM;
+  // Default front page when no layout is stored: built-in VideoFrame_R4
+  // (Saved Animation). cleanSlateIfNeeded() also writes this layout once.
+  if (!layoutValid) faceCfg.faceMode = FACE_SAVED_ANIM;
 
   lastLiveMs = millis();
   lastIdleDraw = 0;

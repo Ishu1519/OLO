@@ -3,7 +3,7 @@
 Firmware for **OLO by QuX Labs**: a 4 MB flash Wi-Fi module driving a
 **128×64 SSD1306 I2C OLED**, paired with the OLO Android app.
 
-- Firmware version: **2.0.0** (protocol 2)
+- Firmware version: **2.1.0** (protocol 2)
 - Built with PlatformIO + the Arduino core (platform `espressif8266@4.2.1`)
 - Board target: `nodemcuv2`, flash layout `eagle.flash.4m3m.ld` (3 MB LittleFS)
 
@@ -101,6 +101,17 @@ Recovery shows `OTA READY / 192.168.4.1/update` on the panel and also serves
 never bricks the device. LittleFS (animations, layout, config, credentials) is
 preserved across OTA.
 
+**v2.1.0 built-in VideoFrame_R4 + clean slate:** the inverted `VideoFrame_R4`
+animation (124 frames @ 12 fps) is embedded in the app image (`olo_r4_anim.h`)
+and written to `/anim/VideoFrame_R4.anim` on demand, so a single OTA `.bin`
+always has the front-page animation even on a blank/old filesystem. On the
+first boot after this OTA, a one-time migration (`/clean.v3` marker) wipes
+legacy data (`/layout.bin`, `/config.bin`, `/scores.bin`, `/state.bin`,
+`/last.txt`, saved `/anim/*`, saved Wi-Fi credentials) and sets the main face
+to Saved Animation (`faceMode=2`) so VideoFrame_R4 plays on the front page.
+All device features (Wi-Fi window, OTA recovery, games, mic, customizer)
+remain available; send `WIPE` over serial to run the same factory reset later.
+
 ---
 
 ## App protocol
@@ -117,7 +128,7 @@ OLO → phone, **7 bytes**: `[0x03, event, clicks, holdLo, holdHi, shakeLevel, m
 
 | Route | Method | Body / query | Response |
 |-------|--------|--------------|----------|
-| `/hello` | GET | — | `{"device":"OLO-QUX","proto":2,"fw":"2.0.0"}` |
+| `/hello` | GET | — | `{"device":"OLO-QUX","proto":2,"fw":"2.1.0"}` |
 | `/status` | GET | — | `freeBytes,totalBytes,activeFace,files,firmware,ip` |
 | `/sync` | POST | form `epoch,tz,temp,icon,steps,batt,chg` | `{"ok":true}` |
 | `/upload?name=` | POST | raw `.anim` stream | `{"ok":true,"name","frames","fps"}` |
