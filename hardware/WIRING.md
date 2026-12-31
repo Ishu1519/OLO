@@ -47,7 +47,7 @@ SDA  ────────  D2 (GPIO4)
 GPIO14 ──[ button ]── GND
 ```
 
-`INPUT_PULLUP`, active-LOW. Timing in firmware v2.1.0:
+`INPUT_PULLUP`, active-LOW. Timing in firmware v2.2.0:
 
 | Gesture | Duration | Action |
 | --- | --- | --- |

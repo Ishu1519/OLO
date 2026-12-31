@@ -89,7 +89,7 @@ the phone, so OLO can blit it straight into the panel buffer.
 | --- | --- | --- |
 | `UDP :4210` | phone → OLO | **1,025 bytes**: `0x01` live / `0x02` overlay + 1,024-byte page buffer |
 | `UDP :4210` | OLO → phone | **7 bytes**: `0x03`, event, clicks, holdLo, holdHi, shake, mic |
-| `GET /hello` | app → OLO | `{"device":"OLO-QUX","proto":2,"fw":"2.1.0"}` |
+| `GET /hello` | app → OLO | `{"device":"OLO-QUX","proto":2,"fw":"2.2.0"}` |
 | `GET /status` | app → OLO | JSON: firmware, mode, IP, RSSI, heap, uptime, layout/animation state |
 | `POST /sync` | app → OLO | `application/x-www-form-urlencoded`: `epoch`, `tz`, `temp`, `icon`, `steps`, `batt`, `chg` |
 | `POST /layout` | app → OLO | 32-byte layout v2 (face mode, clock style, top/bottom slots, border/invert/burn-in) |

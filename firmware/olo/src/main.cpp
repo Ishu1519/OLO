@@ -48,14 +48,15 @@
 #include <ESP8266HTTPUpdateServer.h>
 #include <time.h>
 #include <ArduinoOTA.h>
-#include "olo_r4_anim.h"  // built-in VideoFrame_R4 animation (PROGMEM)
+#include "olo_r4_anim.h"   // built-in VideoFrame_R4 animation (PROGMEM)
+#include "olo_lmn_anim.h"  // built-in Love Me Not animation (PackBits PROGMEM)
 
 extern "C" {
 #include <user_interface.h>
 }
 
 #ifndef OLO_FW_VERSION
-#define OLO_FW_VERSION "2.1.0"
+#define OLO_FW_VERSION "2.2.0"
 #endif
 
 #define OLO_PROTOCOL_VERSION 2
@@ -1913,6 +1914,8 @@ static void serializeFaceLayout(const FaceLayout &c, uint8_t *b) {
 
 static const char *BUILTIN_ANIM_PATH = "/anim/VideoFrame_R4.anim";
 static const char *CLEAN_SLATE_MARKER = "/clean.v3";
+static const char *BUILTIN_LMN_PATH = "/anim/LoveMeNot.anim";
+static const char *LMN_MARKER = "/lmn.v1";
 
 static bool writeBuiltinAnimFile() {
   LittleFS.remove(BUILTIN_ANIM_PATH);
@@ -1952,6 +1955,77 @@ static bool ensureBuiltinAnim() {
   return ok;
 }
 
+// Built-in "Love Me Not" animation (400 frames @ 8 fps, 128x64, from the
+// ESP32-SH1106-LOVE-ME-NOT project). Stored PackBits-compressed in PROGMEM
+// and expanded into an OLO .anim file on demand.
+static bool writeBuiltinLmnAnimFile() {
+  LittleFS.remove(BUILTIN_LMN_PATH);
+  File f = LittleFS.open(BUILTIN_LMN_PATH, "w");
+  if (!f) return false;
+  uint8_t hdr[6] = {'Q', 'X', (uint8_t)(OLO_LMN_FRAMES & 0xFF), (uint8_t)(OLO_LMN_FRAMES >> 8),
+                    OLO_LMN_FPS, 0x01};
+  if (f.write(hdr, sizeof(hdr)) != sizeof(hdr)) {
+    f.close();
+    LittleFS.remove(BUILTIN_LMN_PATH);
+    return false;
+  }
+  uint8_t frame[FRAME_BYTES];
+  size_t in = 0, out = 0, framePos = 0;
+  bool ok = true;
+  while (out < OLO_LMN_RAW_SIZE && ok) {
+    if (in >= OLO_LMN_PACKED_SIZE) { ok = false; break; }
+    uint8_t ctrl = pgm_read_byte(OLO_LMN_ANIM_PACKED + in++);
+    if (ctrl < 128) {
+      size_t n = (size_t)ctrl + 1;
+      if (in + n > OLO_LMN_PACKED_SIZE || out + n > OLO_LMN_RAW_SIZE) { ok = false; break; }
+      while (n--) {
+        frame[framePos++] = pgm_read_byte(OLO_LMN_ANIM_PACKED + in++);
+        out++;
+        if (framePos == FRAME_BYTES) {
+          if (f.write(frame, FRAME_BYTES) != FRAME_BYTES) { ok = false; break; }
+          framePos = 0;
+        }
+      }
+    } else {
+      size_t n = 257 - ctrl;
+      if (in >= OLO_LMN_PACKED_SIZE || out + n > OLO_LMN_RAW_SIZE) { ok = false; break; }
+      uint8_t v = pgm_read_byte(OLO_LMN_ANIM_PACKED + in++);
+      while (n--) {
+        frame[framePos++] = v;
+        out++;
+        if (framePos == FRAME_BYTES) {
+          if (f.write(frame, FRAME_BYTES) != FRAME_BYTES) { ok = false; break; }
+          framePos = 0;
+        }
+      }
+    }
+  }
+  f.close();
+  if (!ok || framePos != 0 || out != OLO_LMN_RAW_SIZE) {
+    LittleFS.remove(BUILTIN_LMN_PATH);
+    return false;
+  }
+  return true;
+}
+
+static bool builtinLmnAnimPresent() {
+  if (!LittleFS.exists(BUILTIN_LMN_PATH)) return false;
+  File f = LittleFS.open(BUILTIN_LMN_PATH, "r");
+  if (!f) return false;
+  bool ok = f.size() == (size_t)ANIM_HEADER + (size_t)OLO_LMN_FRAMES * FRAME_BYTES;
+  f.close();
+  return ok;
+}
+
+static bool ensureBuiltinLmnAnim() {
+  if (builtinLmnAnimPresent()) return true;
+  bool ok = writeBuiltinLmnAnimFile();
+  Serial.printf("[anim] builtin LoveMeNot %s (%u frames @ %u fps)\n",
+                ok ? "installed" : "install FAILED", (unsigned)OLO_LMN_FRAMES,
+                (unsigned)OLO_LMN_FPS);
+  return ok;
+}
+
 // Removes user data / old saved animations / old layout+config and installs
 // the built-in VideoFrame_R4 as the main face (faceMode = Saved Animation).
 static void factoryWipeLittleFS() {
@@ -1978,9 +2052,10 @@ static void factoryWipeLittleFS() {
   layoutValid = false;
 
   ensureBuiltinAnim();
+  ensureBuiltinLmnAnim();
   File last = LittleFS.open("/last.txt", "w");
   if (last) {
-    last.print(BUILTIN_ANIM_PATH);
+    last.print(BUILTIN_LMN_PATH);
     last.close();
   }
   FaceLayout fresh;
@@ -1997,12 +2072,45 @@ static void factoryWipeLittleFS() {
     mark.print("r4");
     mark.close();
   }
-  Serial.println(F("[fs] clean slate: wiped old data, VideoFrame_R4 is the main face"));
+  File lmnMark = LittleFS.open(LMN_MARKER, "w");
+  if (lmnMark) {
+    lmnMark.print("lmn");
+    lmnMark.close();
+  }
+  Serial.println(F("[fs] clean slate: wiped old data, Love Me Not + VideoFrame_R4 installed"));
 }
 
 static void cleanSlateIfNeeded() {
   if (LittleFS.exists(CLEAN_SLATE_MARKER)) return;
   factoryWipeLittleFS();
+}
+
+// One-time v2.2.0 install: add Love Me Not to /anim and make it the main face.
+// Runs after the v2.1.0 clean slate (which already installs it) or on its own
+// for devices upgrading from 2.1.0 so existing settings are preserved.
+static void ensureLmnFrontPageIfNeeded() {
+  if (LittleFS.exists(LMN_MARKER)) return;
+  ensureBuiltinAnim();
+  ensureBuiltinLmnAnim();
+  File last = LittleFS.open("/last.txt", "w");
+  if (last) {
+    last.print(BUILTIN_LMN_PATH);
+    last.close();
+  }
+  faceCfg.faceMode = FACE_SAVED_ANIM;
+  serializeFaceLayout(faceCfg, layoutBytes);
+  File lf = LittleFS.open("/layout.bin", "w");
+  if (lf) {
+    lf.write(layoutBytes, 32);
+    lf.close();
+  }
+  layoutValid = true;
+  File mark = LittleFS.open(LMN_MARKER, "w");
+  if (mark) {
+    mark.print("lmn");
+    mark.close();
+  }
+  Serial.println(F("[anim] Love Me Not installed as the main face (400 frames @ 8 fps)"));
 }
 
 static void initFilesystem() {
@@ -2035,6 +2143,7 @@ static void initFilesystem() {
       applyContrast(faceCfg.contrast);
     }
   }
+  ensureLmnFrontPageIfNeeded();
 }
 
 static bool saveLayoutCurrent() {
@@ -2899,7 +3008,7 @@ static void printHelp() {
   Serial.println(F("  MIC                      print the live mic level"));
   Serial.println(F("  TEST                     panel test + 60s telemetry test mode"));
   Serial.println(F("  SAVE / WAKE / OTA        power + OTA Recovery mode"));
-  Serial.println(F("  WIPE                     factory reset (old data wiped, VideoFrame_R4 front page)"));
+  Serial.println(F("  WIPE                     factory reset (old data wiped, Love Me Not front page)"));
   Serial.println(F("  REBOOT                   restart"));
   Serial.println(F("  HELP                     this list"));
 }
@@ -3094,12 +3203,15 @@ static void applyConfiguredFace() {
   } else if (faceCfg.faceMode == FACE_SAVED_ANIM) {
     if (!animPlaying) {
       bool started = resumeLastAnimation();
-      if (!started && ensureBuiltinAnim()) {
-        started = startAnimPlayback(BUILTIN_ANIM_PATH);
-        if (started) {
-          Serial.printf("[anim] builtin %s (%u frames @ %u fps)\n", BUILTIN_ANIM_PATH,
-                        animFrames, animFps);
-        }
+      if (!started && ensureBuiltinLmnAnim() && startAnimPlayback(BUILTIN_LMN_PATH)) {
+        started = true;
+        Serial.printf("[anim] builtin %s (%u frames @ %u fps)\n", BUILTIN_LMN_PATH,
+                      animFrames, animFps);
+      }
+      if (!started && ensureBuiltinAnim() && startAnimPlayback(BUILTIN_ANIM_PATH)) {
+        started = true;
+        Serial.printf("[anim] builtin %s (%u frames @ %u fps)\n", BUILTIN_ANIM_PATH,
+                      animFrames, animFps);
       }
       if (!started) activeFace = "dashboard";
     }

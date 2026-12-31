@@ -3,7 +3,7 @@
 Firmware for **OLO by QuX Labs**: a 4 MB flash Wi-Fi module driving a
 **128×64 SSD1306 I2C OLED**, paired with the OLO Android app.
 
-- Firmware version: **2.1.0** (protocol 2)
+- Firmware version: **2.2.0** (protocol 2)
 - Built with PlatformIO + the Arduino core (platform `espressif8266@4.2.1`)
 - Board target: `nodemcuv2`, flash layout `eagle.flash.4m3m.ld` (3 MB LittleFS)
 
@@ -112,6 +112,16 @@ to Saved Animation (`faceMode=2`) so VideoFrame_R4 plays on the front page.
 All device features (Wi-Fi window, OTA recovery, games, mic, customizer)
 remain available; send `WIPE` over serial to run the same factory reset later.
 
+**v2.2.0 built-in Love Me Not animation:** the 400-frame 128×64 "Love Me Not"
+animation (from `techcurioussofficial-ux/ESP32-SH1106-LOVE-ME-NOT`) is embedded
+PackBits-compressed in PROGMEM (`olo_lmn_anim.h`, 123,819 B packed → 409,600 B
+raw) and expanded to `/anim/LoveMeNot.anim` (8 fps, looping) on demand. On the
+first boot after this OTA (`/lmn.v1` marker) it is installed and set as the
+main face; `VideoFrame_R4.anim` stays in `/anim` and can be selected with a
+double-click cycle (or from the app). The panel is 128×64 SSD1306 I2C, so the
+SH1106/ESP32 source frames are transposed to OLO's page layout — same 128×64
+content, no wiring change.
+
 ---
 
 ## App protocol
@@ -128,7 +138,7 @@ OLO → phone, **7 bytes**: `[0x03, event, clicks, holdLo, holdHi, shakeLevel, m
 
 | Route | Method | Body / query | Response |
 |-------|--------|--------------|----------|
-| `/hello` | GET | — | `{"device":"OLO-QUX","proto":2,"fw":"2.1.0"}` |
+| `/hello` | GET | — | `{"device":"OLO-QUX","proto":2,"fw":"2.2.0"}` |
 | `/status` | GET | — | `freeBytes,totalBytes,activeFace,files,firmware,ip` |
 | `/sync` | POST | form `epoch,tz,temp,icon,steps,batt,chg` | `{"ok":true}` |
 | `/upload?name=` | POST | raw `.anim` stream | `{"ok":true,"name","frames","fps"}` |
